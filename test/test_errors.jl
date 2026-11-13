@@ -96,6 +96,17 @@ end
     @test !isnotfound(KeyError(1))
 end
 
+@testitem "isdisconnected" tags = [:unit] begin
+    using BeckhoffADS: isdisconnected
+    for c in (0x0D, 0x1A, 0x748, 0x274C, 0x274D, 0x2751)
+        @test isdisconnected(ADSError(c))
+    end
+    @test !isdisconnected(ADSError(0x745))
+    @test !isdisconnected(ADSError(0x710))
+    @test !isdisconnected(EOFError())
+    @test occursin("Hinweis", sprint(showerror, ADSError(0x748)))
+end
+
 @testitem "ProtocolError" tags = [:unit] begin
     using BeckhoffADS: ProtocolError
     e = ProtocolError("kaputt")
