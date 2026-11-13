@@ -119,19 +119,22 @@ end
 # Eintrag im Symbol-Cache einer Verbindung. `ptype` ist die Typbeschreibung aus der
 # Symbolinformation oder der Fehler, den `parse_plctype` dabei geworfen hat (wird erst
 # beim untypisierten Zugriff gemeldet). `hashandle == false`: nur Info, kein Handle.
+# `conngen`: Nummer der Verbindung, auf der der Handle geholt wurde; Zugriffe über den
+# Handle sind an genau diese Verbindung gebunden.
 struct _SymEntry
     info::SymbolInfo
     ptype::Union{PLCType,ArgumentError}
     handle::UInt32
     hashandle::Bool
+    conngen::Int
 end
 
-function _SymEntry(info::SymbolInfo, handle::Union{Nothing,UInt32})
+function _SymEntry(info::SymbolInfo, handle::Union{Nothing,UInt32}, conngen::Int)
     pt = try
         parse_plctype(info.typename, info.size)
     catch e
         e isa ArgumentError || rethrow()
         e
     end
-    return _SymEntry(info, pt, handle === nothing ? UInt32(0) : handle, handle !== nothing)
+    return _SymEntry(info, pt, handle === nothing ? UInt32(0) : handle, handle !== nothing, conngen)
 end

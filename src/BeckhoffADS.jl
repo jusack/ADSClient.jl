@@ -15,7 +15,7 @@ export ADSSTATE_INVALID, ADSSTATE_IDLE, ADSSTATE_RESET, ADSSTATE_INIT, ADSSTATE_
        ADSSTATE_POWERFAILURE, ADSSTATE_POWERGOOD, ADSSTATE_ERROR, ADSSTATE_SHUTDOWN,
        ADSSTATE_SUSPEND, ADSSTATE_RESUME, ADSSTATE_CONFIG, ADSSTATE_RECONFIG,
        ADSSTATE_STOPPING, ADSSTATE_INCOMPATIBLE, ADSSTATE_EXCEPTION
-export ADSConnection, state, deviceinfo, setstate!
+export ADSConnection, state, deviceinfo, setstate!, reconnect!, isconnected
 export ADSSymbol, symbol, symbolinfo, SymbolGroup
 
 @static if VERSION >= v"1.11"
@@ -26,7 +26,7 @@ export ADSSymbol, symbol, symbolinfo, SymbolGroup
                     "PLCPrimitive, PLCTimeType, PLCFixed, PLCType, PLCPrim, PLCString, PLCTime, " *
                     "PLCArray, PLCRaw, plc_sizeof, decode, encode, juliatype, plctype, " *
                     "parse_plctype, SymbolInfo, parse_symbol_entry, sum_read, sum_write, " *
-                    "sum_readwrite, SumResult, ADSBulkError, SUM_MAX_ENTRIES, SUM_MAX_BYTES"))
+                    "sum_readwrite, SumResult, ADSBulkError, SUM_MAX_ENTRIES, SUM_MAX_BYTES, reconnects"))
 end
 
 include("types.jl")

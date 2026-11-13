@@ -213,7 +213,10 @@ end
 
 Fehler eines Sammelzugriffs: `errors` ist die Liste `name => ADSError` ALLER
 fehlgeschlagenen Einträge; die übrigen Einträge waren erfolgreich (beim Schreiben:
-wurden geschrieben).
+wurden geschrieben). Kann der Client die Daten eines Eintrags nicht dekodieren (z. B.
+TOD-Wert über 24 h, Typ passt nicht zur gemeldeten Größe), steht dort
+`ADSError(0x706)` mit der Ursache im Kontext; die übrigen Einträge sind davon nicht
+betroffen.
 """
 struct ADSBulkError <: Exception
     op::String
@@ -243,14 +246,26 @@ function _finish(out::AbstractVector, names::Vector{String}, onerror::Symbol, op
     return out
 end
 
-# Liest die Werte der Einträge `idx` in einem Sum-Read über ihre Handles. Ein Fehler des
-# ganzen Kommandos mit Veraltet-Code wird auf alle Einträge verteilt.
+# Nummer der Verbindung, zu der die Handles der Einträge `idx` gehören. Stammen sie aus
+# verschiedenen Verbindungen (Neuaufbau mitten im Zugriff), ist der Zugriff ungültig.
+function _common_conngen(entries, idx::Vector{Int}, ctx::AbstractString)
+    gen = (entries[idx[1]]::_SymEntry).conngen
+    all(i -> (entries[i]::_SymEntry).conngen == gen, idx) || throw(ADSError(_CONN_LOST,
+        _ctx(ctx, "Verbindung wurde während des Zugriffs neu aufgebaut")))
+    return gen
+end
+
+# Liest die Werte der Einträge `idx` in einem Sum-Read über ihre Handles (gebunden an die
+# Verbindung der Handles). Ein Fehler des ganzen Kommandos mit Veraltet-Code wird auf alle
+# Einträge verteilt.
 function _sum_read_values(plc::ADSConnection, entries, idx::Vector{Int})
+    ctx = "read ($(length(idx)) Symbole)"
+    gen = _common_conngen(entries, idx, ctx)
     reqs = NTuple{3,UInt32}[(ADSIGRP_SYM_VALBYHND, (entries[i]::_SymEntry).handle,
                              UInt32(plc_sizeof((entries[i]::_SymEntry).ptype::PLCType)))
                             for i in idx]
     try
-        return _sum_read(plc, reqs, "read ($(length(idx)) Symbole)")
+        return _sum_read(plc, reqs, ctx; conngen = gen)
     catch e
         (e isa ADSError && _isstale(e.code)) || rethrow()
         return SumResult[(result = e.code, data = UInt8[]) for _ in idx]
@@ -259,19 +274,22 @@ end
 
 # Kern des Sammel-Lesens: füllt `out` mit Werten bzw. ADSError. Einträge mit
 # Veraltet-Code werden verworfen, neu aufgelöst (in `entries` ersetzt) und einmal neu
-# gelesen.
+# gelesen. Ein Eintrag, dessen Typ oder Daten der Client nicht dekodieren kann, wird zum
+# Fehler nur dieses Eintrags (`ADSError(0x706)`, siehe `_entry_data_error`).
 function _bulk_read!(out::AbstractVector, plc::ADSConnection, names::Vector{String},
                      entries::Vector{Union{_SymEntry,ADSError}})
-    todo = Int[]
-    for i in eachindex(names)
-        e = entries[i]
+    # Einträge ohne verwertbare Typbeschreibung gar nicht erst lesen.
+    function readable!(i, e)
         if e isa ADSError
             out[i] = e
-        else
-            _ptype(e)               # Typfehler sofort melden
-            push!(todo, i)
+            return false
+        elseif e.ptype isa ArgumentError
+            out[i] = _entry_data_error("read $(names[i])", e.ptype)
+            return false
         end
+        return true
     end
+    todo = Int[i for i in eachindex(names) if readable!(i, entries[i])]
     for attempt in 1:2
         isempty(todo) && break
         res = _sum_read_values(plc, entries, todo)
@@ -281,7 +299,12 @@ function _bulk_read!(out::AbstractVector, plc::ADSConnection, names::Vector{Stri
             r = res[j]
             e = entries[i]::_SymEntry
             if r.result == 0
-                out[i] = decode(e.ptype::PLCType, r.data; encoding = plc.string_encoding)
+                out[i] = try
+                    decode(e.ptype::PLCType, r.data; encoding = plc.string_encoding)
+                catch err
+                    _is_decode_error(err) || rethrow()
+                    _entry_data_error("read $(names[i])", err)
+                end
             elseif attempt == 1 && _isstale(r.result)
                 push!(stale, i)
                 push!(codes, r.result)
@@ -297,12 +320,7 @@ function _bulk_read!(out::AbstractVector, plc::ADSConnection, names::Vector{Stri
         empty!(todo)
         for (k, i) in enumerate(stale)
             entries[i] = fresh[k]
-            if fresh[k] isa ADSError
-                out[i] = fresh[k]
-            else
-                _ptype(fresh[k]::_SymEntry)
-                push!(todo, i)
-            end
+            readable!(i, fresh[k]) && push!(todo, i)
         end
     end
     return out
@@ -319,9 +337,11 @@ Aufruf gebündelt geholt und gecacht; danach ist es genau EIN Roundtrip je Aufru
 solange alles in ein Sum-Kommando passt (500 Einträge, [`SUM_MAX_BYTES`](@ref)).
 Veraltete Handles (0x711, 0x710, 0x70C) werden transparent erneuert.
 
-Fehler einzelner Einträge: mit `onerror = :throw` ein [`ADSBulkError`](@ref) mit allen
-fehlgeschlagenen Namen, mit `onerror = :return` steht an deren Stelle der `ADSError`.
-Für zyklisches Lesen siehe [`SymbolGroup`](@ref).
+Fehler einzelner Einträge (auch nicht dekodierbare Daten, siehe [`ADSBulkError`](@ref)):
+mit `onerror = :throw` ein `ADSBulkError` mit allen fehlgeschlagenen Namen, mit
+`onerror = :return` steht an deren Stelle der `ADSError`. Fehler der ganzen Anfrage
+(Verbindung, Zeitüberschreitung) werden immer geworfen. Für zyklisches Lesen siehe
+[`SymbolGroup`](@ref).
 """
 function Base.read(plc::ADSConnection, names::AbstractVector{<:AbstractString};
                    onerror::Symbol = :throw)
@@ -369,13 +389,27 @@ function Base.write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractS
         for attempt in 1:2
             isempty(todo) && break
             reqs = Tuple{UInt32,UInt32,Vector{UInt8}}[]
+            sent = Int[]
             for i in todo
                 e = entries[i]::_SymEntry
-                data = encode(_write_ptype(e, vals[i]), vals[i]; encoding = plc.string_encoding)
+                data = try
+                    encode(_write_ptype(e, vals[i]), vals[i]; encoding = plc.string_encoding)
+                catch err
+                    # Im ersten Durchgang: vor dem Senden melden, nichts wird geschrieben.
+                    # Im zweiten (Typ nach Programmwechsel geändert) sind andere Einträge
+                    # schon geschrieben: Fehler nur dieses Eintrags.
+                    (attempt == 2 && _is_decode_error(err)) || rethrow()
+                    out[i] = _entry_data_error("write $(ns[i])", err)
+                    continue
+                end
                 push!(reqs, (ADSIGRP_SYM_VALBYHND, e.handle, data))
+                push!(sent, i)
             end
+            todo = sent
+            isempty(todo) && break
+            ctx = "write ($(length(todo)) Symbole)"
             res = try
-                _sum_write(plc, reqs, "write ($(length(todo)) Symbole)")
+                _sum_write(plc, reqs, ctx; conngen = _common_conngen(entries, todo, ctx))
             catch err
                 (err isa ADSError && _isstale(err.code)) || rethrow()
                 SumResult[(result = err.code, data = UInt8[]) for _ in todo]
@@ -417,8 +451,10 @@ Handles und Symbolinformationen (gebündelt) und wirft bei unbekannten Symbolen 
 `read(group)` liest alle Werte mit genau einem Sum-Read (ohne Namensauflösung und
 Cache-Zugriffe) und liefert einen `Vector{Any}` bzw. bei benannter Form ein
 `NamedTuple`. `read!(group, values)` füllt einen vorhandenen Vektor. Veraltete Handles
-(z. B. nach neuem SPS-Programm, 0x711) werden transparent erneuert. Mehrere Tasks dürfen
-dieselbe Gruppe lesen; ihre Aufrufe laufen nacheinander.
+(z. B. nach neuem SPS-Programm, 0x711) werden transparent erneuert, ebenso nach einem
+Neuaufbau der Verbindung (siehe [`ADSConnection`](@ref)); ein Zyklus, während dessen die
+Verbindung abbricht, wirft den Verbindungsfehler und wird nicht wiederholt. Mehrere Tasks
+dürfen dieselbe Gruppe lesen; ihre Aufrufe laufen nacheinander.
 """
 mutable struct SymbolGroup{K}             # K: `nothing` oder Tupel der Feldnamen
     const plc::ADSConnection
@@ -472,6 +508,9 @@ function Base.read!(g::SymbolGroup, values::AbstractVector)
         "values hat $(length(values)) Einträge, die Gruppe $(length(g.names))"))
     isempty(values) && return values
     lock(g.lock) do
+        # Zuerst ggf. neu verbinden: ein Neuaufbau erhöht `symgen`, die Gruppe holt dann ihre
+        # Handles neu, statt im ersten Zyklus danach an Handles der alten Verbindung zu scheitern.
+        _ensure_connected(g.plc, "read (SymbolGroup)")
         gen = @lock g.plc.lock g.plc.symgen
         if gen != g.gen
             # Programmwechsel an anderer Stelle erkannt: Einträge neu aus dem Cache holen.
