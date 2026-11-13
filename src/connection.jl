@@ -2,15 +2,21 @@
 
 """
     ADSConnection(netid, port = Ports.PLC_TC3; host, tcp_port = ADS_TCP_PORT, timeout = Second(5),
-                  local_netid = nothing, local_port = rand(30000:32767),
-                  connect_timeout = Second(5), debug = false)
-    ADSConnection(transport::AbstractTransport, target::AmsAddr; timeout = Second(5))
+                  string_encoding = :windows1252, local_netid = nothing,
+                  local_port = rand(30000:32767), connect_timeout = Second(5), debug = false)
+    ADSConnection(transport::AbstractTransport, target::AmsAddr; timeout = Second(5),
+                  string_encoding = :windows1252)
     ADSConnection(f, args...; kwargs...)
 
 Verbindung zum ADS-Gerät `netid` (`AmsNetId` oder String) mit AMS-Port `port`.
 `host` (Pflicht) ist der Zielrechner (Name oder IP), `tcp_port` dessen AMS/TCP-Port.
 `timeout` gilt für jede Anfrage (Sekunden als `Real` oder `Dates.FixedPeriod`), siehe
-[`timeout!`](@ref). Die übrigen Schlüsselwörter gehen an [`TCPTransport`](@ref).
+[`timeout!`](@ref). `string_encoding` (`:windows1252` oder `:utf8`) ist die
+Zeichenkodierung von STRING-Variablen und Symbolnamen; sie muss zur Einstellung der SPS
+passen. Die übrigen Schlüsselwörter gehen an [`TCPTransport`](@ref).
+
+Die Verbindung merkt sich Symbolinformationen und Handles für den Zugriff über Namen
+(siehe [`symbolinfo`](@ref), [`ADSSymbol`](@ref)); `close` gibt die Handles frei.
 
 Die zweite Form nutzt einen vorhandenen Transport; die Verbindung übernimmt ihn und
 schließt ihn mit `close`. Die `do`-Block-Form schließt die Verbindung garantiert.
@@ -27,15 +33,19 @@ mutable struct ADSConnection
     const lock::ReentrantLock      # schützt die veränderlichen Felder
     timeout::Float64               # Sekunden
     closed::Bool
-    # Platz für spätere Phasen (Handle-Cache, Wiederverbinden): Name -> Handle.
-    const handles::Dict{String,UInt32}
+    const string_encoding::Symbol
+    # Symbol-Cache: normalisierter Name -> Info, Typbeschreibung, ggf. Handle.
+    const symcache::Dict{String,_SymEntry}
+    # Wird bei jedem erkannten Programmwechsel (0x711) und bei close erhöht.
+    symgen::Int
 
     # Einziger innerer Konstruktor (unterdrückt die Standardkonstruktoren, die sonst mit
     # der do-Block-Methode mehrdeutig wären).
     function ADSConnection(transport::AbstractTransport, target::AmsAddr;
-                           timeout::Union{Real,Dates.FixedPeriod} = Second(5))
+                           timeout::Union{Real,Dates.FixedPeriod} = Second(5),
+                           string_encoding::Symbol = :windows1252)
         return new(transport, target, ReentrantLock(), _seconds(timeout), false,
-                   Dict{String,UInt32}())
+                   _check_encoding(string_encoding), Dict{String,_SymEntry}(), 0)
     end
 end
 
@@ -43,14 +53,16 @@ function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Po
                        host::Union{AbstractString,IPAddr},
                        tcp_port::Integer = ADS_TCP_PORT,
                        timeout::Union{Real,Dates.FixedPeriod} = Second(5),
+                       string_encoding::Symbol = :windows1252,
                        local_netid::Union{Nothing,AmsNetId,AbstractString} = nothing,
                        local_port::Integer = rand(30000:32767),
                        connect_timeout::Union{Real,Dates.FixedPeriod} = Second(5),
                        debug::Bool = false)
     target = AmsAddr(netid isa AmsNetId ? netid : AmsNetId(netid), port)
     secs = _seconds(timeout)        # vor dem Verbindungsaufbau prüfen
+    _check_encoding(string_encoding)
     t = TCPTransport(host, tcp_port; local_netid, local_port, connect_timeout, debug)
-    return ADSConnection(t, target; timeout = secs)
+    return ADSConnection(t, target; timeout = secs, string_encoding)
 end
 
 function ADSConnection(f::Function, args...; kwargs...)
@@ -65,10 +77,23 @@ end
 """
     close(plc::ADSConnection)
 
-Schließt die Verbindung und ihren Transport. Idempotent.
+Schließt die Verbindung und ihren Transport. Idempotent. Vorher werden alle gecachten
+Symbol-Handles freigegeben (best effort mit kurzer Zeitgrenze, Fehler werden
+verschluckt; bei schon getrennter Verbindung ohne Netzwerkzugriff).
 """
 function Base.close(plc::ADSConnection)
-    @lock plc.lock plc.closed = true
+    handles, wasclosed, secs = lock(plc.lock) do
+        h = UInt32[e.handle for e in values(plc.symcache) if e.hashandle]
+        empty!(plc.symcache)
+        plc.symgen += 1
+        w = plc.closed
+        plc.closed = true
+        h, w, plc.timeout
+    end
+    if !wasclosed && !isempty(handles) && isopen(plc.transport)
+        _release_handles(plc, handles; timeout = min(secs, CLOSE_RELEASE_TIMEOUT),
+                         check_closed = false)
+    end
     close(plc.transport)
     return nothing
 end
@@ -104,11 +129,14 @@ function Base.show(io::IO, plc::ADSConnection)
 end
 
 # Eine Anfrage über den Transport, mit Zeitgrenze der Verbindung und Kontext für Fehler.
+# `timeout = nothing`: Zeitgrenze der Verbindung. `check_closed = false` nur für `close`.
 function _request(plc::ADSConnection, cmd::UInt16, payload::AbstractVector{UInt8},
-                  context::AbstractString)
+                  context::AbstractString; timeout::Union{Nothing,Float64} = nothing,
+                  check_closed::Bool = true)
     secs = lock(plc.lock) do
-        plc.closed && throw(ADSError(_CONN_LOST, _ctx(context, "Verbindung geschlossen")))
-        plc.timeout
+        check_closed && plc.closed &&
+            throw(ADSError(_CONN_LOST, _ctx(context, "Verbindung geschlossen")))
+        timeout === nothing ? plc.timeout : timeout
     end
     return request(plc.transport, plc.target, cmd, payload; timeout = secs, context)
 end

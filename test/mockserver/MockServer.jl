@@ -22,7 +22,9 @@ using BeckhoffADS: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tc
                    decode_delete_notification_request, encode_delete_notification_response,
                    decode_readwrite_request, encode_readwrite_response,
                    ADSIGRP_M_RW, ADSIGRP_M_SIZE, ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND,
-                   ADSIGRP_SYM_RELEASEHND
+                   ADSIGRP_SYM_RELEASEHND, ADSIGRP_SYM_INFOBYNAMEEX, ADSIGRP_SYM_VERSION,
+                   ADSIGRP_SUMUP_READ, ADSIGRP_SUMUP_WRITE, ADSIGRP_SUMUP_READWRITE,
+                   SymbolInfo, encode_symbol_entry
 
 # ADS-Rückgabecodes (Nummern aus src/errors.jl)
 const ERR_TARGETPORTNOTFOUND = 0x0006
@@ -32,16 +34,31 @@ const ADSERR_DEVICE_SRVNOTSUPP = 0x0701
 const ADSERR_DEVICE_INVALIDGRP = 0x0702
 const ADSERR_DEVICE_INVALIDOFFSET = 0x0703
 const ADSERR_DEVICE_INVALIDSIZE = 0x0705
+const ADSERR_DEVICE_INVALIDPARM = 0x070B
 const ADSERR_DEVICE_SYMBOLNOTFOUND = 0x0710
+const ADSERR_DEVICE_SYMBOLVERSIONINVALID = 0x0711
+
+"IndexGroup, unter der der Mockserver die Daten seiner Symbole ablegt (frei gewählt)."
+const SYMBOL_AREA = UInt32(0x4040)
+
+# Alle Sum-Kommando-Gruppen; als Unterkommando abgelehnt (keine Verschachtelung).
+const SUM_GROUPS = UInt32(0xF080):UInt32(0xF086)
 
 "Obergrenze für eingehende Pakete am Mockserver."
 const SERVER_MAX_FRAME = 1024 * 1024
 
-"Benannte Variable in der Symboltabelle des Mockservers."
+"""
+Benannte Variable in der Symboltabelle des Mockservers. Die Daten liegen zusätzlich unter
+`SYMBOL_AREA` ab `offset` (lesbar und schreibbar über Read/Write).
+"""
 mutable struct MockSymbol
     name::String
     typename::String
     data::Vector{UInt8}
+    offset::UInt32
+    datatype::UInt32
+    flags::UInt32
+    comment::String
 end
 
 """
@@ -53,6 +70,10 @@ Laufender Mockserver. Veränderbare Felder zur Fehlerinjektion:
 - `drop_responses::Bool`: Antworten gar nicht senden
 - `fragment::Int`: Antworten in Stücken dieser Größe senden (0 = aus), mit
   `fragment_pause` Sekunden Pause zwischen den Stücken
+- `max_sum_entries::Int`: mehr Unterkommandos lehnt ein Sum-Kommando ab (0x70B)
+- `readwrite_hook`: `nothing` oder `f(group, offset, result, data) -> (result, data)`;
+  verändert jede ReadWrite-Antwort (z. B. kaputte Sum-Antworten)
+- `info_extra::Vector{UInt8}`: Zusatzbytes am Ende jedes `AdsSymbolEntry`
 
 Zähler und Mitschnitt: `request_count`, `frames` (die letzten `max_frames` empfangenen
 rohen Frames, einschließlich AMS/TCP-Kopf).
@@ -70,7 +91,10 @@ mutable struct Server
     memory::Vector{UInt8}
     symbols::Dict{String,MockSymbol}
     handles::Dict{UInt32,MockSymbol}
+    stale_handles::Set{UInt32}
     next_handle::UInt32
+    next_symoffset::UInt32
+    symversion::UInt8
     clients::Vector{TCPSocket}
     tasks::Vector{Task}
     accept_task::Union{Task,Nothing}
@@ -80,6 +104,9 @@ mutable struct Server
     drop_responses::Bool
     fragment::Int
     fragment_pause::Float64
+    max_sum_entries::Int
+    readwrite_hook::Any
+    info_extra::Vector{UInt8}
     # Beobachtung
     request_count::Int
     frames::Vector{Vector{UInt8}}
@@ -99,9 +126,10 @@ function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
     _, tcp_port = getsockname(listener)
     s = Server(netid, UInt16(port), String(devicename), version, listener, Int(tcp_port),
                ReentrantLock(), ADSSTATE_RUN, 0x0000, zeros(UInt8, memsize),
-               Dict{String,MockSymbol}(), Dict{UInt32,MockSymbol}(), UInt32(0x10000000),
+               Dict{String,MockSymbol}(), Dict{UInt32,MockSymbol}(), Set{UInt32}(),
+               UInt32(0x10000000), UInt32(0x1000), 0x01,
                TCPSocket[], Task[], nothing, false,
-               0.0, false, 0, 0.001, 0, Vector{UInt8}[], 100)
+               0.0, false, 0, 0.001, 500, nothing, UInt8[], 0, Vector{UInt8}[], 100)
     s.accept_task = Threads.@spawn _accept_loop(s)
     return s
 end
@@ -175,15 +203,102 @@ function send_raw!(s::Server, bytes::AbstractVector{UInt8})
 end
 
 """
-    add_symbol!(server, name, typename, size; value = zeros(UInt8, size))
+    add_symbol!(server, name, typename, size; value = zeros(UInt8, size), comment = "",
+                datatype = 0, flags = 0)
 
-Legt eine benannte Variable an (Name ohne Beachtung der Groß-/Kleinschreibung).
+Legt eine benannte Variable an (Name ohne Beachtung der Groß-/Kleinschreibung) bzw.
+ersetzt sie (neuer Speicherplatz; vorhandene Handles zeigen weiter auf die alte).
 """
 function add_symbol!(s::Server, name::AbstractString, typename::AbstractString, size::Integer;
-                     value::AbstractVector{UInt8} = zeros(UInt8, size))
+                     value::AbstractVector{UInt8} = zeros(UInt8, size),
+                     comment::AbstractString = "", datatype::Integer = 0, flags::Integer = 0)
     length(value) == size || throw(ArgumentError("value hat $(length(value)) statt $size Byte"))
-    @lock s.lock s.symbols[lowercase(name)] = MockSymbol(String(name), String(typename),
-                                                         Vector{UInt8}(value))
+    lock(s.lock) do
+        off = s.next_symoffset
+        step = max(Int(size), 1)
+        s.next_symoffset += UInt32(step + (8 - step % 8) % 8)
+        s.symbols[lowercase(name)] = MockSymbol(String(name), String(typename),
+                                                Vector{UInt8}(value), off, UInt32(datatype),
+                                                UInt32(flags), String(comment))
+    end
+    return nothing
+end
+
+"""
+    add_typed_symbol!(server, name, typename, value; encoding = :windows1252, comment = "")
+
+Bequeme Variante: Größe und Bytes aus dem Codec des Pakets (`typename` muss ein Typ
+sein, den der Codec kennt).
+"""
+function add_typed_symbol!(s::Server, name::AbstractString, typename::AbstractString, value;
+                           encoding::Symbol = :windows1252, comment::AbstractString = "")
+    pt = BeckhoffADS._parse_plctype(typename)
+    pt === nothing && throw(ArgumentError("Typ $typename kennt der Codec nicht"))
+    bytes = BeckhoffADS.encode(pt, value; encoding)
+    return add_symbol!(s, name, typename, length(bytes); value = bytes, comment)
+end
+
+"""
+    set_symbol_value!(server, name, bytes)
+
+Setzt den Speicherinhalt einer Variablen (rohe Bytes, Länge muss passen).
+"""
+function set_symbol_value!(s::Server, name::AbstractString, bytes::AbstractVector{UInt8})
+    lock(s.lock) do
+        sym = s.symbols[lowercase(name)]
+        length(bytes) == length(sym.data) || throw(ArgumentError("falsche Länge"))
+        copyto!(sym.data, bytes)
+    end
+    return nothing
+end
+
+"""
+    set_value!(server, name, value; encoding = :windows1252)
+
+Setzt den Wert einer Variablen über den Codec des Pakets.
+"""
+function set_value!(s::Server, name::AbstractString, value; encoding::Symbol = :windows1252)
+    tn = @lock s.lock s.symbols[lowercase(name)].typename
+    return set_symbol_value!(s, name,
+                             BeckhoffADS.encode(BeckhoffADS._parse_plctype(tn), value; encoding))
+end
+
+"""
+    get_value(server, name; encoding = :windows1252)
+
+Wert einer Variablen über den Codec des Pakets.
+"""
+function get_value(s::Server, name::AbstractString; encoding::Symbol = :windows1252)
+    tn, data = lock(s.lock) do
+        sym = s.symbols[lowercase(name)]
+        sym.typename, copy(sym.data)
+    end
+    return BeckhoffADS.decode(BeckhoffADS._parse_plctype(tn), data; encoding)
+end
+
+"""
+    remove_symbol!(server, name)
+
+Entfernt eine Variable aus der Symboltabelle (vorhandene Handles bleiben gültig, bis
+`bump_symbol_version!` sie ungültig macht).
+"""
+function remove_symbol!(s::Server, name::AbstractString)
+    @lock s.lock delete!(s.symbols, lowercase(name))
+    return nothing
+end
+
+"""
+    bump_symbol_version!(server)
+
+Simuliert ein neu geladenes SPS-Programm: die Symbolversion steigt, alle bisherigen
+Handles werden ungültig (Zugriffe darauf liefern 0x711), neue Handles funktionieren.
+"""
+function bump_symbol_version!(s::Server)
+    lock(s.lock) do
+        union!(s.stale_handles, keys(s.handles))
+        empty!(s.handles)
+        s.symversion += 0x01
+    end
     return nothing
 end
 
@@ -338,6 +453,9 @@ function _dispatch(s::Server, cmd::UInt16, payload::Vector{UInt8})
         elseif cmd == CMD_READ_WRITE
             g, o, n, data = decode_readwrite_request(payload)
             res, out = handle_readwrite(s, g, o, n, data)
+            hook = @lock s.lock s.readwrite_hook
+            # invokelatest: der Hook ist meist jünger als die Client-Task.
+            hook === nothing || ((res, out) = Base.invokelatest(hook, g, o, res, out))
             return 0x0, encode_readwrite_response(res, out)
         else
             return UInt32(ERR_UNKNOWNCMDID), UInt8[]
@@ -379,10 +497,18 @@ function handle_read(s::Server, group::UInt32, offset::UInt32, len::UInt32)
             len == 4 || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
             return UInt32(0), _u32le(length(s.memory))
         elseif group == ADSIGRP_SYM_VALBYHND
+            offset in s.stale_handles && return UInt32(ADSERR_DEVICE_SYMBOLVERSIONINVALID), UInt8[]
             sym = get(s.handles, offset, nothing)
             sym === nothing && return UInt32(ADSERR_DEVICE_SYMBOLNOTFOUND), UInt8[]
             len <= length(sym.data) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
             return UInt32(0), sym.data[1:len]
+        elseif group == SYMBOL_AREA
+            sym, start = _area_symbol(s, offset, len)
+            sym === nothing && return UInt32(ADSERR_DEVICE_INVALIDOFFSET), UInt8[]
+            return UInt32(0), sym.data[start:start+Int(len)-1]
+        elseif group == ADSIGRP_SYM_VERSION
+            len >= 1 || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+            return UInt32(0), UInt8[s.symversion]
         else
             return UInt32(ADSERR_DEVICE_INVALIDGRP), UInt8[]
         end
@@ -402,14 +528,21 @@ function handle_write(s::Server, group::UInt32, offset::UInt32, data::Vector{UIn
             copyto!(s.memory, Int(offset) + 1, data, 1, length(data))
             return UInt32(0)
         elseif group == ADSIGRP_SYM_VALBYHND
+            offset in s.stale_handles && return UInt32(ADSERR_DEVICE_SYMBOLVERSIONINVALID)
             sym = get(s.handles, offset, nothing)
             sym === nothing && return UInt32(ADSERR_DEVICE_SYMBOLNOTFOUND)
             length(data) <= length(sym.data) || return UInt32(ADSERR_DEVICE_INVALIDSIZE)
             copyto!(sym.data, 1, data, 1, length(data))
             return UInt32(0)
+        elseif group == SYMBOL_AREA
+            sym, start = _area_symbol(s, offset, length(data))
+            sym === nothing && return UInt32(ADSERR_DEVICE_INVALIDOFFSET)
+            copyto!(sym.data, start, data, 1, length(data))
+            return UInt32(0)
         elseif group == ADSIGRP_SYM_RELEASEHND
             length(data) == 4 || return UInt32(ADSERR_DEVICE_INVALIDSIZE)
             h = _from_u32le(data)
+            h in s.stale_handles && return UInt32(ADSERR_DEVICE_SYMBOLVERSIONINVALID)
             haskey(s.handles, h) || return UInt32(ADSERR_DEVICE_SYMBOLNOTFOUND)
             delete!(s.handles, h)
             return UInt32(0)
@@ -428,21 +561,126 @@ function handle_readwrite(s::Server, group::UInt32, offset::UInt32, readlen::UIn
                           data::Vector{UInt8})
     lock(s.lock) do
         if group == ADSIGRP_SYM_HNDBYNAME
-            n = length(data)
-            while n > 0 && data[n] == 0x00
-                n -= 1
-            end
-            name = lowercase(String(data[1:n]))
-            sym = get(s.symbols, name, nothing)
+            sym = get(s.symbols, _name_from(data), nothing)
             sym === nothing && return UInt32(ADSERR_DEVICE_SYMBOLNOTFOUND), UInt8[]
             readlen >= 4 || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
             s.next_handle += UInt32(1)
             s.handles[s.next_handle] = sym
             return UInt32(0), _u32le(s.next_handle)
+        elseif group == ADSIGRP_SYM_INFOBYNAMEEX
+            sym = get(s.symbols, _name_from(data), nothing)
+            sym === nothing && return UInt32(ADSERR_DEVICE_SYMBOLNOTFOUND), UInt8[]
+            entry = encode_symbol_entry(SymbolInfo(sym.name, sym.typename, length(sym.data),
+                                                   SYMBOL_AREA, sym.offset, sym.datatype,
+                                                   sym.flags, sym.comment); extra = s.info_extra)
+            readlen >= length(entry) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+            return UInt32(0), entry
+        elseif group == ADSIGRP_SUMUP_READ
+            return _sum_read(s, offset, readlen, data)
+        elseif group == ADSIGRP_SUMUP_WRITE
+            return _sum_write(s, offset, readlen, data)
+        elseif group == ADSIGRP_SUMUP_READWRITE
+            return _sum_readwrite(s, offset, readlen, data)
         else
             return UInt32(ADSERR_DEVICE_INVALIDGRP), UInt8[]
         end
     end
 end
+
+# Symbol, dessen Daten unter SYMBOL_AREA den Bereich [offset, offset+len) enthalten;
+# liefert (Symbol, 1-basierter Startindex in dessen Daten) oder (nothing, 0).
+function _area_symbol(s::Server, offset::UInt32, len::Integer)
+    for sym in values(s.symbols)
+        if sym.offset <= offset && Int(offset) + Int(len) <= Int(sym.offset) + length(sym.data)
+            return sym, Int(offset - sym.offset) + 1
+        end
+    end
+    return nothing, 0
+end
+
+# Symbolname aus den Schreibdaten (abschließende Nullbytes erlaubt), normalisiert.
+function _name_from(data::Vector{UInt8})
+    n = length(data)
+    while n > 0 && data[n] == 0x00
+        n -= 1
+    end
+    return lowercase(String(data[1:n]))
+end
+
+# ---------------------------------------------------------------------------
+# Sum-Kommandos. Eigene Dekodierung (unabhängig vom Client-Code); jedes Unterkommando
+# läuft über handle_read/handle_write/handle_readwrite. Ungültige Layouts: Fehler für das
+# ganze Kommando. Verschachtelte Sum-Kommandos: Ergebnis 0x701 für dieses Unterkommando.
+# Bei 0xF080 erhalten fehlgeschlagene Einträge Nullbytes in angefragter Länge.
+# ---------------------------------------------------------------------------
+
+_u32at(d::Vector{UInt8}, pos::Int) = _from_u32le(view(d, pos:pos+3))
+
+_sum_count_ok(s::Server, n::UInt32) = 1 <= n <= s.max_sum_entries
+
+function _sum_read(s::Server, n::UInt32, readlen::UInt32, data::Vector{UInt8})
+    _sum_count_ok(s, n) || return UInt32(ADSERR_DEVICE_INVALIDPARM), UInt8[]
+    length(data) == 12 * Int(n) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+    entries = [(_u32at(data, 12i + 1), _u32at(data, 12i + 5), _u32at(data, 12i + 9))
+               for i in 0:Int(n)-1]
+    need = 4 * Int(n) + sum(Int(e[3]) for e in entries)
+    readlen >= need || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+    results = UInt8[]
+    payload = UInt8[]
+    for (g, o, len) in entries
+        r, d = g in SUM_GROUPS ? (UInt32(ADSERR_DEVICE_SRVNOTSUPP), UInt8[]) :
+                                 handle_read(s, g, o, len)
+        (r == 0 && length(d) != len) && (r = UInt32(ADSERR_DEVICE_INVALIDSIZE))
+        append!(results, _u32le(r))
+        append!(payload, r == 0 ? d : zeros(UInt8, len))
+    end
+    return UInt32(0), vcat(results, payload)
+end
+
+function _sum_write(s::Server, n::UInt32, readlen::UInt32, data::Vector{UInt8})
+    _sum_count_ok(s, n) || return UInt32(ADSERR_DEVICE_INVALIDPARM), UInt8[]
+    length(data) >= 12 * Int(n) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+    entries = [(_u32at(data, 12i + 1), _u32at(data, 12i + 5), _u32at(data, 12i + 9))
+               for i in 0:Int(n)-1]
+    length(data) == 12 * Int(n) + sum(Int(e[3]) for e in entries) ||
+        return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+    readlen >= 4 * Int(n) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+    pos = 12 * Int(n) + 1
+    results = UInt8[]
+    for (g, o, len) in entries
+        d = data[pos:pos+Int(len)-1]
+        pos += Int(len)
+        r = g in SUM_GROUPS ? UInt32(ADSERR_DEVICE_SRVNOTSUPP) : handle_write(s, g, o, d)
+        append!(results, _u32le(r))
+    end
+    return UInt32(0), results
+end
+
+function _sum_readwrite(s::Server, n::UInt32, readlen::UInt32, data::Vector{UInt8})
+    _sum_count_ok(s, n) || return UInt32(ADSERR_DEVICE_INVALIDPARM), UInt8[]
+    length(data) >= 16 * Int(n) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+    entries = [(_u32at(data, 16i + 1), _u32at(data, 16i + 5), _u32at(data, 16i + 9),
+                _u32at(data, 16i + 13)) for i in 0:Int(n)-1]
+    length(data) == 16 * Int(n) + sum(Int(e[4]) for e in entries) ||
+        return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+    readlen >= 8 * Int(n) + sum(Int(e[3]) for e in entries) ||
+        return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+    pos = 16 * Int(n) + 1
+    heads = UInt8[]
+    payload = UInt8[]
+    for (g, o, rl, wl) in entries
+        d = data[pos:pos+Int(wl)-1]
+        pos += Int(wl)
+        r, out = g in SUM_GROUPS ? (UInt32(ADSERR_DEVICE_SRVNOTSUPP), UInt8[]) :
+                                   handle_readwrite(s, g, o, rl, d)
+        (r == 0 && length(out) > rl) && (r = UInt32(ADSERR_DEVICE_INVALIDSIZE))
+        r == 0 || (out = UInt8[])
+        append!(heads, _u32le(r))
+        append!(heads, _u32le(length(out)))
+        append!(payload, out)
+    end
+    return UInt32(0), vcat(heads, payload)
+end
+
 
 end # module MockServer
