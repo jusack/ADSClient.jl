@@ -208,6 +208,8 @@ const ERROR_HINTS = Dict{UInt32,String}(
               "\"GVL.x\"); das Symbol muss im geladenen SPS-Projekt existieren.",
     0x0711 => "Die Symboltabelle hat sich geändert (z. B. Online-Change oder neuer Download): " *
               "Handles freigeben und neu anfordern.",
+    0x0748 => "Die TCP-Verbindung zum Zielsystem besteht nicht mehr (getrennt oder " *
+              "geschlossen): eine neue Verbindung aufbauen.",
     0x0714 => "Das Notification-Handle gilt nicht mehr (z. B. nach Online-Change oder " *
               "Neustart): Notification neu anlegen.",
 )
@@ -287,3 +289,21 @@ istimeout(::Any) = false
 """
 isnotfound(e::ADSError) = e.code in _NOTFOUND_CODES
 isnotfound(::Any) = false
+
+# Codes, die der Client für eine fehlende oder verlorene TCP-Verbindung verwendet:
+# 0x0D Port nicht verbunden (Verbindungsaufbau aus sonstigem Grund gescheitert),
+# 0x1A Senden über TCP fehlgeschlagen, 0x748 Verbindung getrennt bzw. Transport
+# geschlossen, 0x274C/0x274D/0x2751 Verbindungsaufbau: Zeitüberschreitung, abgelehnt,
+# Host nicht erreichbar.
+const _DISCONNECTED_CODES = (0x000D, 0x001A, 0x0748, 0x274C, 0x274D, 0x2751)
+
+"""
+    isdisconnected(e) -> Bool
+
+`true`, wenn `e` ein `ADSError` ist, der eine fehlende oder verlorene Verbindung meldet:
+0x748 (Verbindung getrennt oder Transport geschlossen; so enden auch alle wartenden
+Anfragen bei einem Verbindungsabbruch), 0x1A (Senden fehlgeschlagen), 0x0D (nicht
+verbunden) sowie die Winsock-Codes des Verbindungsaufbaus 0x274C, 0x274D und 0x2751.
+"""
+isdisconnected(e::ADSError) = e.code in _DISCONNECTED_CODES
+isdisconnected(::Any) = false
