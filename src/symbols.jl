@@ -42,38 +42,64 @@ end
 # Holen von Symbolinfo und Handles
 # ---------------------------------------------------------------------------
 
+# Daten eines einzelnen Eintrags sind im Client nicht verwertbar (kaputte Symbolinformation,
+# Wert außerhalb des Typbereichs wie TOD > 24 h, Typ passt nicht zur gemeldeten Größe):
+# Fehler nur dieses Eintrags als `ADSError(0x706)` („ungültige Daten") mit der Ursache im
+# Kontext. So bleibt der Fehler-Vektor von `ADSBulkError` einheitlich `name => ADSError`.
+function _entry_data_error(ctx::AbstractString, e)
+    msg = e isa Union{ProtocolError,ArgumentError} ? e.msg : sprint(showerror, e)
+    return ADSError(0x0706, string(ctx, ": im Client nicht dekodierbar: ", msg))
+end
+
+# Fehler beim Dekodieren eines Eintrags, die als Eintragsfehler gelten.
+_is_decode_error(e) = e isa Union{ProtocolError,ArgumentError,InexactError}
+
 _decode_handle(b::Vector{UInt8}, name) = length(b) == 4 ? decode(UInt32, b) :
     throw(ProtocolError("Handle für $name: erwartet 4 Byte, erhalten $(length(b))"))
 
 # Einzeln über ReadWrite. Liefert (info, handle), jeweils Wert, ADSError oder nothing.
+# `conngen`: Verbindung, an die die Anfragen gebunden sind (siehe `_acquire!`).
 function _fetch_one(plc::ADSConnection, name::String, needinfo::Bool, needhnd::Bool;
-                    readlen::Integer = SYMINFO_READLEN)
+                    readlen::Integer = SYMINFO_READLEN, conngen::Union{Nothing,Int} = nothing)
     nb = _name_bytes(plc, name)
     info = nothing
     if needinfo
         info = try
             parse_symbol_entry(_readwrite_raw(plc, ADSIGRP_SYM_INFOBYNAMEEX, 0, readlen, nb,
-                                              "symbolinfo $name"))
+                                              "symbolinfo $name"; conngen))
         catch e
-            _is_entry_error(e) || rethrow()
-            e
+            if _is_entry_error(e)
+                e
+            elseif e isa ProtocolError
+                _entry_data_error("symbolinfo $name", e)
+            else
+                rethrow()
+            end
         end
     end
     h = nothing
     if needhnd && !(info isa ADSError)
         h = try
-            _decode_handle(_readwrite_raw(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4, nb, "handle $name"), name)
+            _decode_handle(_readwrite_raw(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4, nb, "handle $name";
+                                          conngen), name)
         catch e
-            _is_entry_error(e) || rethrow()
-            e
+            if _is_entry_error(e)
+                e
+            elseif e isa ProtocolError
+                _entry_data_error("handle $name", e)
+            else
+                rethrow()
+            end
         end
     end
     return info, h
 end
 
 # Gebündelt über ein Sum-ReadWrite (0xF082): Infos und Handles in einem Roundtrip.
+# Wirft ein späterer Schritt (Einzelabfrage bei 0x705), werden die schon geholten Handles
+# freigegeben, damit auf dem Gerät keine verwaisten Handles bleiben.
 function _fetch_many(plc::ADSConnection, names::Vector{String}, needinfo::Vector{Bool},
-                     needhnd::Vector{Bool})
+                     needhnd::Vector{Bool}; conngen::Union{Nothing,Int} = nothing)
     n = length(names)
     infos = Vector{Any}(nothing, n)
     hnds = Vector{Any}(nothing, n)
@@ -91,30 +117,55 @@ function _fetch_many(plc::ADSConnection, names::Vector{String}, needinfo::Vector
         end
     end
     res = try
-        _sum_readwrite(plc, reqs, "symbole auflösen ($n)")
+        _sum_readwrite(plc, reqs, "symbole auflösen ($n)"; conngen)
     catch e
         # Gerät ohne Sum-Kommandos: einzeln. Auf Hardware ungeprüft (TwinCAT 3 kann sie).
         (e isa ADSError && e.code in (0x0701, 0x0702)) || rethrow()
-        for i in 1:n
-            infos[i], hnds[i] = _fetch_one(plc, names[i], needinfo[i], needhnd[i])
+        try
+            for i in 1:n
+                infos[i], hnds[i] = _fetch_one(plc, names[i], needinfo[i], needhnd[i]; conngen)
+            end
+        catch
+            _release_handles(plc, UInt32[h for h in hnds if h isa UInt32]; conngen)
+            rethrow()
         end
         return infos, hnds
     end
+    # Erst alle Handles, dann die Infos (die ggf. eine weitere Anfrage brauchen).
     for (k, (i, isinfo)) in enumerate(tags)
+        isinfo && continue
         r = res[k]
-        if isinfo
+        hnds[i] = if r.result != 0
+            ADSError(r.result, "handle $(names[i])")
+        else
+            try
+                _decode_handle(r.data, names[i])
+            catch e
+                _entry_data_error("handle $(names[i])", e)
+            end
+        end
+    end
+    try
+        for (k, (i, isinfo)) in enumerate(tags)
+            isinfo || continue
+            r = res[k]
             infos[i] = if r.result == 0
-                parse_symbol_entry(r.data)
+                try
+                    parse_symbol_entry(r.data)
+                catch e
+                    e isa ProtocolError || rethrow()
+                    _entry_data_error("symbolinfo $(names[i])", e)
+                end
             elseif r.result == 0x0705
                 # Eintrag größer als SYMINFO_BULK_READLEN: einzeln mit großer Leselänge.
-                first(_fetch_one(plc, names[i], true, false))
+                first(_fetch_one(plc, names[i], true, false; conngen))
             else
                 ADSError(r.result, "symbolinfo $(names[i])")
             end
-        else
-            hnds[i] = r.result == 0 ? _decode_handle(r.data, names[i]) :
-                      ADSError(r.result, "handle $(names[i])")
         end
+    catch
+        _release_handles(plc, UInt32[h for h in hnds if h isa UInt32]; conngen)
+        rethrow()
     end
     return infos, hnds
 end
@@ -124,13 +175,19 @@ end
 
 Liefert für jeden Namen den Cache-Eintrag (mit Handle, wenn `handles`) oder den Fehler
 des Geräts für dieses Symbol. Fehlendes wird in so wenigen Roundtrips wie möglich geholt
-(ein Name: einzeln, mehrere: ein Sum-Kommando) und gecacht.
+(ein Name: einzeln, mehrere: ein Sum-Kommando) und gecacht. Verbindet vorher ggf. neu
+(ein Neuaufbau leert den Cache); alle Anfragen sind an diese Verbindung gebunden. Wird
+währenddessen neu verbunden, folgt ein `isdisconnected`-Fehler (die Handles gehören zur
+alten Verbindung und werden weder gecacht noch freigegeben).
 """
 function _resolve!(plc::ADSConnection, names::AbstractVector{String}; handles::Bool = true)
     n = length(names)
+    _ensure_connected(plc, "symbole auflösen")
     keys = map(_symkey, names)
-    snap = lock(plc.lock) do
-        Union{Nothing,_SymEntry}[get(plc.symcache, k, nothing) for k in keys]
+    # Schnappschuss und Verbindungsnummer passen zusammen: alle Einträge mit Handle im
+    # Cache gehören zur aktuellen Verbindung.
+    snap, gen = lock(plc.lock) do
+        Union{Nothing,_SymEntry}[get(plc.symcache, k, nothing) for k in keys], plc.conngen
     end
     out = Vector{Union{_SymEntry,ADSError}}(undef, n)
     # Was fehlt, je Schlüssel nur einmal.
@@ -151,11 +208,13 @@ function _resolve!(plc::ADSConnection, names::AbstractVector{String}; handles::B
     end
     isempty(fnames) && return out
     infos, hnds = length(fnames) == 1 ?
-        (r = _fetch_one(plc, fnames[1], finfo[1], fhnd[1]); (Any[r[1]], Any[r[2]])) :
-        _fetch_many(plc, fnames, finfo, fhnd)
+        (r = _fetch_one(plc, fnames[1], finfo[1], fhnd[1]; conngen = gen); (Any[r[1]], Any[r[2]])) :
+        _fetch_many(plc, fnames, finfo, fhnd; conngen = gen)
     surplus = UInt32[]
     results = Vector{Union{_SymEntry,ADSError}}(undef, length(fnames))
     lock(plc.lock) do
+        gen == plc.conngen || throw(ADSError(_CONN_LOST,
+            "symbole auflösen: Verbindung wurde währenddessen neu aufgebaut"))
         for (j, name) in enumerate(fnames)
             key = _symkey(name)
             info, h = infos[j], hnds[j]
@@ -173,13 +232,13 @@ function _resolve!(plc::ADSConnection, names::AbstractVector{String}; handles::B
                 h isa UInt32 && push!(surplus, h)
                 results[j] = cur
             else
-                e = _SymEntry(info, h isa UInt32 ? h : nothing)
+                e = _SymEntry(info, h isa UInt32 ? h : nothing, gen)
                 plc.symcache[key] = e
                 results[j] = e
             end
         end
     end
-    _release_handles(plc, surplus)
+    _release_handles(plc, surplus; conngen = gen)
     for i in 1:n
         isassigned(out, i) || (out[i] = results[work[keys[i]]])
     end
@@ -287,7 +346,8 @@ function _write_ptype(e::_SymEntry, x)
 end
 
 _read_entry(plc::ADSConnection, e::_SymEntry, pt::PLCType, name::AbstractString) =
-    decode(pt, _read_raw(plc, ADSIGRP_SYM_VALBYHND, e.handle, plc_sizeof(pt), "read $name");
+    decode(pt, _read_raw(plc, ADSIGRP_SYM_VALBYHND, e.handle, plc_sizeof(pt), "read $name";
+                         conngen = e.conngen);
            encoding = plc.string_encoding)
 
 """
@@ -328,7 +388,7 @@ oder ein [`PLCFixed`](@ref)-Wert passender Größe erlaubt.
 function Base.write(plc::ADSConnection, name::AbstractString, x)
     _with_symbol(plc, name) do e
         data = encode(_write_ptype(e, x), x; encoding = plc.string_encoding)
-        _write_raw(plc, ADSIGRP_SYM_VALBYHND, e.handle, data, "write $name")
+        _write_raw(plc, ADSIGRP_SYM_VALBYHND, e.handle, data, "write $name"; conngen = e.conngen)
     end
     return nothing
 end

@@ -69,14 +69,17 @@ Laufender Mockserver. Veränderbare Felder zur Fehlerinjektion:
 - `delay::Float64`: Antwortverzögerung in Sekunden (0 = sofort)
 - `drop_responses::Bool`: Antworten gar nicht senden
 - `fragment::Int`: Antworten in Stücken dieser Größe senden (0 = aus), mit
-  `fragment_pause` Sekunden Pause zwischen den Stücken
+  `fragment_pause` Sekunden Pause zwischen den Stücken (0: nur `yield()`)
 - `max_sum_entries::Int`: mehr Unterkommandos lehnt ein Sum-Kommando ab (0x70B)
 - `readwrite_hook`: `nothing` oder `f(group, offset, result, data) -> (result, data)`;
   verändert jede ReadWrite-Antwort (z. B. kaputte Sum-Antworten)
 - `info_extra::Vector{UInt8}`: Zusatzbytes am Ende jedes `AdsSymbolEntry`
+- `accept_close::Bool`: neue Verbindungen sofort nach dem Annehmen schließen
+- kaputte Antworten: siehe [`inject!`](@ref); „schwarzes Loch" (nimmt an, antwortet nie):
+  `drop_responses = true`
 
-Zähler und Mitschnitt: `request_count`, `frames` (die letzten `max_frames` empfangenen
-rohen Frames, einschließlich AMS/TCP-Kopf).
+Zähler und Mitschnitt: `request_count`, `accept_count`, `frames` (die letzten
+`max_frames` empfangenen rohen Frames, einschließlich AMS/TCP-Kopf).
 """
 mutable struct Server
     netid::AmsNetId
@@ -98,6 +101,7 @@ mutable struct Server
     clients::Vector{TCPSocket}
     tasks::Vector{Task}
     accept_task::Union{Task,Nothing}
+    running::Bool
     closed::Bool
     # Fehlerinjektion
     delay::Float64
@@ -107,49 +111,60 @@ mutable struct Server
     max_sum_entries::Int
     readwrite_hook::Any
     info_extra::Vector{UInt8}
+    accept_close::Bool
+    fault::Symbol
+    fault_n::Int
+    fault_arg::Any
+    held::Union{Nothing,Tuple{TCPSocket,Vector{UInt8}}}
     # Beobachtung
+    accept_count::Int
     request_count::Int
     frames::Vector{Vector{UInt8}}
     max_frames::Int
 end
 
+"Erster vergebener Symbol-Handle (minus 1); nach `restart!` beginnt die Zählung neu."
+const FIRST_HANDLE = UInt32(0x10000000)
+
 """
     MockServer.start(; netid = netid"5.1.2.3.1.1", port = 851, devicename = "MockPLC",
-                     version = v"3.1.4024", memsize = 65536) -> Server
+                     version = v"3.1.4024", memsize = 65536, tcp_port = 0) -> Server
 
-Startet den Server auf 127.0.0.1 mit einem freien Port (`server.tcp_port`).
+Startet den Server auf 127.0.0.1, mit `tcp_port = 0` auf einem freien Port
+(`server.tcp_port`).
 """
 function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
                devicename::AbstractString = "MockPLC", version::VersionNumber = v"3.1.4024",
-               memsize::Integer = 65536)
-    listener = listen(ip"127.0.0.1", 0)
-    _, tcp_port = getsockname(listener)
-    s = Server(netid, UInt16(port), String(devicename), version, listener, Int(tcp_port),
+               memsize::Integer = 65536, tcp_port::Integer = 0)
+    listener = listen(ip"127.0.0.1", tcp_port)
+    _, lport = getsockname(listener)
+    s = Server(netid, UInt16(port), String(devicename), version, listener, Int(lport),
                ReentrantLock(), ADSSTATE_RUN, 0x0000, zeros(UInt8, memsize),
                Dict{String,MockSymbol}(), Dict{UInt32,MockSymbol}(), Set{UInt32}(),
-               UInt32(0x10000000), UInt32(0x1000), 0x01,
-               TCPSocket[], Task[], nothing, false,
-               0.0, false, 0, 0.001, 500, nothing, UInt8[], 0, Vector{UInt8}[], 100)
-    s.accept_task = Threads.@spawn _accept_loop(s)
+               FIRST_HANDLE, UInt32(0x1000), 0x01,
+               TCPSocket[], Task[], nothing, true, false,
+               0.0, false, 0, 0.001, 500, nothing, UInt8[], false, :none, 0, nothing, nothing,
+               0, 0, Vector{UInt8}[], 100)
+    s.accept_task = Threads.@spawn _accept_loop(s, listener)
     return s
 end
 
-function Base.show(io::IO, s::Server)
-    print(io, "MockServer.Server(127.0.0.1:", s.tcp_port, ", ", AmsAddr(s.netid, s.port),
-          s.closed ? ", closed" : "", ')')
-end
-
 """
-    close(server)
+    stop!(server)
 
-Beendet den Server: Listener, alle Client-Verbindungen und deren Tasks.
+Hält den Server an wie einen abgeschalteten Rechner: Listener schließen (der Port wird
+sofort frei, Verbindungsversuche werden abgelehnt), alle Client-Verbindungen trennen,
+auf das Ende aller Tasks warten. Symbole und Speicher bleiben erhalten. Idempotent.
 """
-function Base.close(s::Server)
+function stop!(s::Server)
     tasks = lock(s.lock) do
-        s.closed && return Task[]
-        s.closed = true
+        s.running || return Task[]
+        s.running = false
         t = copy(s.tasks)
+        empty!(s.tasks)
         s.accept_task === nothing || push!(t, s.accept_task)
+        s.accept_task = nothing
+        s.held = nothing
         t
     end
     try
@@ -163,6 +178,77 @@ function Base.close(s::Server)
         catch
         end
     end
+    return nothing
+end
+
+"""
+    restart!(server; reset_handles = true)
+
+Simuliert einen Neustart der Steuerung auf demselben TCP-Port: [`stop!`](@ref) (falls
+noch nicht geschehen), dann wieder lauschen. Mit `reset_handles` sind alle Handles
+vergessen und die Handle-Nummern beginnen von vorn (eine alte Nummer kann also auf ein
+anderes Symbol zeigen). Symbole, Werte und Symbolversion bleiben.
+"""
+function restart!(s::Server; reset_handles::Bool = true)
+    s.closed && throw(ArgumentError("Server ist geschlossen"))
+    stop!(s)
+    if reset_handles
+        lock(s.lock) do
+            empty!(s.handles)
+            empty!(s.stale_handles)
+            s.next_handle = FIRST_HANDLE
+        end
+    end
+    listener = listen(ip"127.0.0.1", s.tcp_port)
+    lock(s.lock) do
+        s.listener = listener
+        s.running = true
+        s.accept_task = Threads.@spawn _accept_loop(s, listener)
+    end
+    return s
+end
+
+"""
+    inject!(server, fault::Symbol; n = 1, arg = 0)
+
+Verfälscht die nächsten `n` Antworten (`n = -1`: alle; `fault = :none` schaltet ab):
+
+- `:cut`: nur die ersten `arg` Byte senden, dann die Verbindung schließen
+- `:glue`: Antwort zurückhalten und mit der nächsten Antwort derselben Verbindung in
+  einem einzigen `write` senden
+- `:duplicate`: Antwort zweimal senden
+- `:tcp_length`: Längenfeld im AMS/TCP-Kopf auf `arg` setzen (`arg` Zahl oder Funktion
+  alter Wert -> neuer Wert)
+- `:ams_length`: Längenfeld im AMS-Kopf ebenso
+- `:reserved`: reservierte Bytes im AMS/TCP-Kopf ≠ 0
+- `:invoke`: Invoke-Id um `arg` verschieben (`arg = 0`: um 1000)
+- `:target`: Antwort an eine fremde Zieladresse (NetId verändert)
+"""
+function inject!(s::Server, fault::Symbol; n::Integer = 1, arg = 0)
+    fault in (:none, :cut, :glue, :duplicate, :tcp_length, :ams_length, :reserved, :invoke,
+              :target) || throw(ArgumentError("unbekannte Störung $fault"))
+    lock(s.lock) do
+        s.fault = fault
+        s.fault_n = fault === :none ? 0 : n
+        s.fault_arg = arg
+    end
+    return s
+end
+
+function Base.show(io::IO, s::Server)
+    print(io, "MockServer.Server(127.0.0.1:", s.tcp_port, ", ", AmsAddr(s.netid, s.port),
+          s.closed ? ", closed" : "", ')')
+end
+
+"""
+    close(server)
+
+Beendet den Server endgültig: Listener (Port sofort frei), alle Client-Verbindungen und
+deren Tasks. Idempotent.
+"""
+function Base.close(s::Server)
+    @lock s.lock s.closed = true
+    stop!(s)
     return nothing
 end
 
@@ -312,7 +398,7 @@ symbol_value(s::Server, name::AbstractString) = @lock s.lock copy(s.symbols[lowe
 "Anzahl aktuell vergebener Symbol-Handles."
 handle_count(s::Server) = @lock s.lock length(s.handles)
 
-"Anzahl aktuell verbundener Clients."
+"Anzahl aktuell verbundener Clients (getrennte werden ausgetragen, sobald ihre Task endet)."
 client_count(s::Server) = @lock s.lock length(s.clients)
 
 "Kopie der zuletzt empfangenen rohen Frames."
@@ -322,17 +408,20 @@ received_frames(s::Server) = @lock s.lock copy(s.frames)
 # Netzwerk
 # ---------------------------------------------------------------------------
 
-function _accept_loop(s::Server)
+function _accept_loop(s::Server, listener::Sockets.TCPServer)
     while true
         sock = try
-            accept(s.listener)
+            accept(listener)
         catch
             break
         end
         Sockets.nagle(sock, false)
         ok = lock(s.lock) do
-            s.closed && return false
+            (s.running && s.listener === listener) || return false
+            s.accept_count += 1
+            s.accept_close && return false
             push!(s.clients, sock)
+            filter!(!istaskdone, s.tasks)
             push!(s.tasks, Threads.@spawn _client_loop(s, sock))
             true
         end
@@ -365,7 +454,7 @@ function _client_loop(s::Server, sock::TCPSocket)
                     sleep(delay)
                     _send(s, sock, wlock, resp)
                 end
-                @lock s.lock push!(s.tasks, t)
+                @lock s.lock (filter!(!istaskdone, s.tasks); push!(s.tasks, t))
             else
                 _send(s, sock, wlock, resp)
             end
@@ -386,17 +475,60 @@ function _client_loop(s::Server, sock::TCPSocket)
     return nothing
 end
 
+# Nächste Störung (unter s.lock): `(fault, arg)`.
+function _take_fault!(s::Server)
+    s.fault_n == 0 && return :none, nothing
+    s.fault_n > 0 && (s.fault_n -= 1)
+    f, a = s.fault, s.fault_arg
+    s.fault_n == 0 && (s.fault = :none)
+    return f, a
+end
+
+function _patch_u32!(frame::Vector{UInt8}, pos::Int, arg)
+    old = _from_u32le(view(frame, pos:pos+3))
+    v = arg isa Function ? Base.invokelatest(arg, old) : arg   # Funktion meist jünger als die Task
+    frame[pos:pos+3] = _u32le(UInt32(v))
+    return frame
+end
+
 function _send(s::Server, sock::TCPSocket, wlock::ReentrantLock, frame::Vector{UInt8})
-    frag, pause = @lock s.lock (s.fragment, s.fragment_pause)
+    frag, pause, fault, arg, held = lock(s.lock) do
+        f, a = _take_fault!(s)
+        h = nothing
+        if f !== :glue && s.held !== nothing && s.held[1] === sock
+            h = s.held[2]
+            s.held = nothing
+        end
+        f === :glue && (s.held = (sock, frame))
+        (s.fragment, s.fragment_pause, f, a, h)
+    end
+    fault === :glue && return nothing
+    frame = copy(frame)
+    if fault === :tcp_length
+        _patch_u32!(frame, 3, arg)
+    elseif fault === :ams_length
+        _patch_u32!(frame, 6 + 21, arg)
+    elseif fault === :reserved
+        frame[1] = 0x01
+    elseif fault === :invoke
+        _patch_u32!(frame, 6 + 29, x -> x + UInt32(arg == 0 ? 1000 : arg))
+    elseif fault === :target
+        frame[7] ⊻= 0xff
+    end
+    held === nothing || (frame = vcat(held, frame))
     try
         lock(wlock) do
-            if frag > 0
+            if fault === :cut
+                write(sock, frame[1:min(Int(arg), length(frame))])
+                close(sock)
+            elseif frag > 0
                 for i in 1:frag:length(frame)
-                    write(sock, view(frame, i:min(i + frag - 1, length(frame))))
-                    i + frag <= length(frame) && sleep(pause)
+                    write(sock, frame[i:min(i + frag - 1, length(frame))])
+                    i + frag <= length(frame) && (pause > 0 ? sleep(pause) : yield())
                 end
             else
                 write(sock, frame)
+                fault === :duplicate && write(sock, frame)
             end
         end
     catch

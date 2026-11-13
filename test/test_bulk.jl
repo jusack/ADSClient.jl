@@ -455,3 +455,41 @@ end
         close(server)
     end
 end
+
+@testitem "Sammel: Dekodierfehler eines Eintrags bricht den Zugriff nicht ab" tags = [:integration] setup = [MockSetup] begin
+    using Dates
+    using BeckhoffADS: ADSBulkError
+    MockServer = MockSetup.MockServer
+    server = MockServer.start()
+    MockServer.add_typed_symbol!(server, "MAIN.a", "INT", 1)
+    # TOD mit 25 h (außerhalb eines Tages), INT mit gemeldeten 4 Byte (Typ passt nicht)
+    MockServer.add_symbol!(server, "MAIN.tod", "TOD", 4; value = reinterpret(UInt8, [htol(UInt32(90_000_000))]))
+    MockServer.add_symbol!(server, "MAIN.bad", "INT", 4)
+    MockServer.add_typed_symbol!(server, "MAIN.c", "LREAL", 2.5)
+    plc = MockSetup.connect(server)
+    names = ["MAIN.a", "MAIN.tod", "MAIN.bad", "MAIN.c"]
+    try
+        e = try read(plc, names) catch ex ex end
+        @test e isa ADSBulkError
+        @test first.(e.errors) == ["MAIN.tod", "MAIN.bad"]
+        @test all(p -> last(p).code == 0x706, e.errors)
+        @test occursin("TOD", last(e.errors[1]).context)
+        @test occursin("MAIN.bad", sprint(showerror, e))
+        v = read(plc, names; onerror = :return)
+        @test v[1] === Int16(1) && v[4] === 2.5
+        @test v[2] isa ADSError && v[3] isa ADSError
+        @test isopen(plc)
+        # SymbolGroup: jeder Zyklus liefert die übrigen Werte
+        g = SymbolGroup(plc, ["MAIN.a", "MAIN.tod", "MAIN.c"]; onerror = :return)
+        r = read(g)
+        @test r[1] === Int16(1) && r[2] isa ADSError && r[2].code == 0x706 && r[3] === 2.5
+        MockServer.set_symbol_value!(server, "MAIN.tod", reinterpret(UInt8, [htol(UInt32(3_600_000))]))
+        @test read(g)[2] == Time(1)
+        # Einzelzugriff meldet den Dekodierfehler weiterhin als ArgumentError
+        MockServer.set_symbol_value!(server, "MAIN.tod", reinterpret(UInt8, [htol(UInt32(90_000_000))]))
+        @test_throws ArgumentError read(plc, "MAIN.tod")
+    finally
+        close(plc)
+        close(server)
+    end
+end
