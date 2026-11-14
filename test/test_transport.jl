@@ -213,8 +213,8 @@ end
         hn, pn = take!(ch)
         @test hn.command == 8
         @test decode_notification_stream(pn)[1].samples[1].data == UInt8[1, 2]
-        # A throwing receiver does not stop the reader task
-        # (the error message deliberately ends up in the reader task's log)
+        # A throwing receiver does not disturb the transport
+        # (the error message deliberately ends up in the log)
         calls = Threads.Atomic{Int}(0)
         set_notification_sink!(t, (h, p) -> (Threads.atomic_add!(calls, 1); error("broken")))
         MockServer.send_raw!(server, note)
@@ -246,4 +246,64 @@ end
     @test time() - t0 < 2.5
     @test_throws ArgumentError TCPTransport("127.0.0.1", 0)
     @test_throws ArgumentError TCPTransport("127.0.0.1", port; connect_timeout = -1)
+end
+
+@testitem "Transport: reading by requests and while idle" tags = [:integration] setup = [MockSetup] begin
+    using BeckhoffADS: request, isdisconnected, istimeout
+    MockServer = MockSetup.MockServer
+    server = MockServer.start()
+    tgt = MockSetup.target(server)
+    catcherr = MockSetup.catcherr
+    try
+        # Starts a request in its own task once the server has seen the previous one.
+        function start(t; timeout = 5, delay = 0.0, drop = false)
+            c0 = server.request_count
+            server.delay = delay
+            server.drop_responses = drop
+            task = Threads.@spawn catcherr(() -> (request(t, tgt, 4, UInt8[]; timeout); time()))
+            @test MockSetup.waitfor(() -> server.request_count == c0 + 1)
+            server.delay = 0.0
+            server.drop_responses = false
+            return task
+        end
+        settled(t) = MockSetup.waitfor(() -> !t.reading && isempty(t.pending))
+
+        # The request that reads finishes first; the other one continues to read.
+        t = MockSetup.transport(server)
+        a = start(t; delay = 0.2)
+        b = start(t; delay = 0.6)
+        @test fetch(a) < fetch(b)
+        @test settled(t)
+
+        # The request that reads is the slower one; it delivers the other response.
+        a = start(t; delay = 0.6)
+        b = start(t; delay = 0.1)
+        @test fetch(b) < fetch(a)
+        @test settled(t)
+
+        # The request that reads times out; the other one still gets its response.
+        a = start(t; timeout = 0.2, drop = true)
+        b = start(t; delay = 0.6)
+        @test istimeout(fetch(a))
+        @test fetch(b) isa Float64
+        @test settled(t)
+        @test length(request(t, tgt, 4, UInt8[]; timeout = 1)) == 8
+
+        # A connection closed by the peer while idle is noticed without a request ...
+        MockServer.disconnect_clients!(server)
+        @test MockSetup.waitfor(() -> !isopen(t), 3.0)
+        @test !isopen(t.idlecheck)
+        close(t)
+
+        # ... and a request that comes first fails with the connection error.
+        t = MockSetup.transport(server)
+        request(t, tgt, 4, UInt8[]; timeout = 1)
+        MockServer.disconnect_clients!(server)
+        e = catcherr(() -> request(t, tgt, 4, UInt8[]; timeout = 5))
+        @test e isa ADSError && isdisconnected(e)
+        @test !isopen(t)
+        close(t)
+    finally
+        close(server)
+    end
 end

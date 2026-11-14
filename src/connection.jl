@@ -31,6 +31,9 @@ bulk access, [`SymbolGroup`](@ref)) go through the same path and behave as follo
 - If the TCP connection is already known to be disconnected before sending, it first
   reconnects and then sends the request normally. If the reconnect fails, the call
   throws an error with `isdisconnected(e) == true`.
+- A connection that drops while no request is running is noticed within about a second
+  (see [`TCPTransport`](@ref)). A request sent before that is the one that notices the
+  disconnect and is treated like a request in flight.
 - A request that was **in flight** when the connection dropped is **never** repeated
   (a write could otherwise be executed twice). It throws the connection error
   (`isdisconnected`); only the next call reconnects. This applies uniformly to pure

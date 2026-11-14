@@ -47,6 +47,7 @@
         # Server down: isdisconnected error, then within reconnect_delay immediately and
         # without network access
         MockServer.stop!(server)
+        @test MockSetup.waitfor(() -> !isconnected(plc))
         t = @elapsed e = catcherr(() -> read(plc, "MAIN.a"))
         @test e isa ADSError && isdisconnected(e)
         @test t < 1.5                                # at most connect_timeout + margin
@@ -301,11 +302,15 @@ end
         for i in 1:200
             push!(old, plc.transport)
             MockServer.disconnect_clients!(server)
-            @test MockSetup.waitfor(() -> !isconnected(plc)) || break
+            # The first cycle after the disconnect notices it and fails, unless the
+            # periodic check of the idle connection has noticed it before.
+            r = MockSetup.catcherr(() -> read(g))
+            @test r == Any[7] || (r isa ADSError && BeckhoffADS.isdisconnected(r)) || break
             @test read(g) == Any[7] || break
         end
         @test reconnects(plc) == 200
-        @test all(t -> !isopen(t) && istaskdone(t.reader) && isempty(t.pending), old)
+        @test all(t -> !isopen(t) && !isopen(t.idlecheck) && isempty(t.pending), old)
+        @test MockSetup.waitfor(() -> all(t -> !t.reading, old))
         @test isempty(plc.transport.pending)
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 1)
         close(plc)
