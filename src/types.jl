@@ -1,8 +1,8 @@
-# Grundtypen: AMS-Adressen, ADS-Zustand, feste Ports, Geräteinformation.
+# Basic types: AMS addresses, ADS state, fixed ports, device information.
 #
-# Konstanten nach AdsDef.h aus Beckhoff/ADS, © 2015 Beckhoff Automation GmbH & Co. KG, MIT
-# (ADSSTATE_*, AMSPORT_*). Weitere Portnummern sind Schnittstellen-Fakten aus der
-# Port-Tabelle in Beckhoff Infosys („ADS device identification").
+# Constants after AdsDef.h from Beckhoff/ADS, © 2015 Beckhoff Automation GmbH & Co. KG, MIT
+# (ADSSTATE_*, AMSPORT_*). Further port numbers are interface facts from the port table
+# in Beckhoff Infosys ("ADS device identification").
 
 # ---------------------------------------------------------------------------
 # AmsNetId
@@ -13,15 +13,15 @@
     AmsNetId(ip::IPv4)
     AmsNetId(b1, b2, b3, b4, b5, b6)
 
-AMS-NetId eines ADS-Geräts: sechs Bytes, üblich geschrieben als `"192.168.0.2.1.1"`.
-Aus einer IPv4-Adresse wird `a.b.c.d.1.1` abgeleitet. Siehe auch [`@netid_str`](@ref).
+AMS NetId of an ADS device: six bytes, usually written as `"192.168.0.2.1.1"`.
+An IPv4 address yields `a.b.c.d.1.1`. See also [`@netid_str`](@ref).
 """
 struct AmsNetId
     b::NTuple{6,UInt8}
 end
 
 function _netid_byte(x::Integer)
-    0 <= x <= 255 || throw(ArgumentError("AmsNetId-Byte außerhalb 0–255: $x"))
+    0 <= x <= 255 || throw(ArgumentError("AmsNetId byte outside 0–255: $x"))
     return UInt8(x)
 end
 
@@ -36,18 +36,18 @@ end
 
 AmsNetId(s::AbstractString) = parse(AmsNetId, s)
 
-# Liefert die NetId oder eine Fehlermeldung (String); gemeinsamer Kern von parse/tryparse.
+# Returns the NetId or an error message (String); shared core of parse/tryparse.
 function _parse_netid(s::AbstractString)
     parts = split(s, '.')
     length(parts) == 6 ||
-        return "AmsNetId braucht genau 6 durch Punkte getrennte Zahlen: $(repr(s))"
+        return "AmsNetId needs exactly 6 dot-separated numbers: $(repr(s))"
     bytes = zeros(UInt8, 6)
     for (i, p) in enumerate(parts)
         if isempty(p) || length(p) > 3 || !all(c -> '0' <= c <= '9', p)
-            return "ungültiger Teil $(repr(String(p))) in AmsNetId $(repr(s))"
+            return "invalid part $(repr(String(p))) in AmsNetId $(repr(s))"
         end
         v = parse(Int, p)
-        v <= 255 || return "Teil $v in AmsNetId $(repr(s)) ist größer als 255"
+        v <= 255 || return "part $v in AmsNetId $(repr(s)) is greater than 255"
         bytes[i] = UInt8(v)
     end
     return AmsNetId(Tuple(bytes)::NTuple{6,UInt8})
@@ -56,7 +56,7 @@ end
 """
     parse(AmsNetId, s)
 
-Liest eine NetId der Form `"a.b.c.d.e.f"`; wirft `ArgumentError` bei ungültiger Eingabe.
+Parses a NetId of the form `"a.b.c.d.e.f"`; throws `ArgumentError` on invalid input.
 """
 function Base.parse(::Type{AmsNetId}, s::AbstractString)
     r = _parse_netid(s)
@@ -67,7 +67,7 @@ end
 """
     tryparse(AmsNetId, s)
 
-Wie `parse(AmsNetId, s)`, liefert aber `nothing` statt eines Fehlers.
+Like `parse(AmsNetId, s)`, but returns `nothing` instead of throwing an error.
 """
 function Base.tryparse(::Type{AmsNetId}, s::AbstractString)
     r = _parse_netid(s)
@@ -80,7 +80,7 @@ Base.show(io::IO, id::AmsNetId) = print(io, "netid\"", id, '"')
 """
     netid"192.168.0.2.1.1"
 
-Erzeugt eine [`AmsNetId`](@ref); die Prüfung geschieht schon beim Einlesen des Codes.
+Creates an [`AmsNetId`](@ref); validation already happens when the code is parsed.
 """
 macro netid_str(s)
     return AmsNetId(s)
@@ -93,7 +93,7 @@ end
 """
     AmsAddr(netid, port)
 
-Vollständige AMS-Adresse: NetId plus AMS-Port, z. B. `AmsAddr("5.12.82.20.1.1", 851)`.
+Complete AMS address: NetId plus AMS port, e.g. `AmsAddr("5.12.82.20.1.1", 851)`.
 """
 struct AmsAddr
     netid::AmsNetId
@@ -101,7 +101,7 @@ struct AmsAddr
 end
 
 function _port16(p::Integer)
-    0 <= p <= typemax(UInt16) || throw(ArgumentError("AMS-Port außerhalb 0–65535: $p"))
+    0 <= p <= typemax(UInt16) || throw(ArgumentError("AMS port outside 0–65535: $p"))
     return UInt16(p)
 end
 
@@ -118,8 +118,8 @@ Base.show(io::IO, a::AmsAddr) = print(io, "AmsAddr(\"", a.netid, "\", ", Int(a.p
 """
     AdsState(value)
 
-ADS-Zustand eines Geräts (z. B. [`ADSSTATE_RUN`](@ref)). Leichter Enum-Ersatz:
-unbekannte Werte vom Gerät sind erlaubt und werden als Zahl angezeigt.
+ADS state of a device (e.g. [`ADSSTATE_RUN`](@ref)). Lightweight enum replacement:
+unknown values from the device are allowed and are shown as a number.
 """
 struct AdsState
     value::UInt16
@@ -131,45 +131,45 @@ const _ADSSTATE_NAMES = (
     "RECONFIG", "STOPPING", "INCOMPATIBLE", "EXCEPTION",
 )
 
-"Zustand 0: ungültig."
+"State 0: invalid."
 const ADSSTATE_INVALID = AdsState(0)
-"Zustand 1: Leerlauf."
+"State 1: idle."
 const ADSSTATE_IDLE = AdsState(1)
-"Zustand 2: Zurücksetzen."
+"State 2: reset."
 const ADSSTATE_RESET = AdsState(2)
-"Zustand 3: Initialisierung."
+"State 3: initialization."
 const ADSSTATE_INIT = AdsState(3)
-"Zustand 4: Start."
+"State 4: start."
 const ADSSTATE_START = AdsState(4)
-"Zustand 5: läuft."
+"State 5: running."
 const ADSSTATE_RUN = AdsState(5)
-"Zustand 6: gestoppt."
+"State 6: stopped."
 const ADSSTATE_STOP = AdsState(6)
-"Zustand 7: Konfiguration speichern."
+"State 7: save configuration."
 const ADSSTATE_SAVECFG = AdsState(7)
-"Zustand 8: Konfiguration laden."
+"State 8: load configuration."
 const ADSSTATE_LOADCFG = AdsState(8)
-"Zustand 9: Stromausfall."
+"State 9: power failure."
 const ADSSTATE_POWERFAILURE = AdsState(9)
-"Zustand 10: Stromversorgung wieder in Ordnung."
+"State 10: power supply restored."
 const ADSSTATE_POWERGOOD = AdsState(10)
-"Zustand 11: Fehler."
+"State 11: error."
 const ADSSTATE_ERROR = AdsState(11)
-"Zustand 12: Herunterfahren."
+"State 12: shutting down."
 const ADSSTATE_SHUTDOWN = AdsState(12)
-"Zustand 13: angehalten (Suspend)."
+"State 13: suspended."
 const ADSSTATE_SUSPEND = AdsState(13)
-"Zustand 14: Fortsetzen (Resume)."
+"State 14: resuming."
 const ADSSTATE_RESUME = AdsState(14)
-"Zustand 15: Konfigurationsmodus."
+"State 15: configuration mode."
 const ADSSTATE_CONFIG = AdsState(15)
-"Zustand 16: Neukonfiguration."
+"State 16: reconfiguration."
 const ADSSTATE_RECONFIG = AdsState(16)
-"Zustand 17: wird gestoppt."
+"State 17: stopping."
 const ADSSTATE_STOPPING = AdsState(17)
-"Zustand 18: inkompatibel."
+"State 18: incompatible."
 const ADSSTATE_INCOMPATIBLE = AdsState(18)
-"Zustand 19: Ausnahme."
+"State 19: exception."
 const ADSSTATE_EXCEPTION = AdsState(19)
 
 Base.UInt16(s::AdsState) = s.value
@@ -183,54 +183,54 @@ function Base.show(io::IO, s::AdsState)
 end
 
 # ---------------------------------------------------------------------------
-# Feste AMS-Ports
+# Fixed AMS ports
 # ---------------------------------------------------------------------------
 
 """
     Ports
 
-Feste AMS-Portnummern für TwinCAT 3 (`UInt16`), z. B. `Ports.PLC_TC3 == 851`.
-Ports der TwinCAT-2-SPS (801–831) sind bewusst nicht enthalten.
+Fixed AMS port numbers for TwinCAT 3 (`UInt16`), e.g. `Ports.PLC_TC3 == 851`.
+Ports of the TwinCAT 2 PLC (801–831) are deliberately not included.
 """
 module Ports
 
-"AMS-Router."
+"AMS router."
 const ROUTER = UInt16(1)
-"Lizenzserver."
+"License server."
 const LICENSE_SERVER = UInt16(30)
 "Logger (`AMSPORT_LOGGER`)."
 const LOGGER = UInt16(100)
-"Event-Logger."
+"Event logger."
 const EVENT_LOGGER = UInt16(110)
-"Echtzeitkern, Ring 0 (`AMSPORT_R0_RTIME`)."
+"Real-time kernel, ring 0 (`AMSPORT_R0_RTIME`)."
 const R0_RTIME = UInt16(200)
-"Trace, Ring 0 (`AMSPORT_R0_TRACE`)."
+"Trace, ring 0 (`AMSPORT_R0_TRACE`)."
 const R0_TRACE = UInt16(290)
-"I/O, Ring 0 (`AMSPORT_R0_IO`)."
+"I/O, ring 0 (`AMSPORT_R0_IO`)."
 const R0_IO = UInt16(300)
-"Alte SPS-Schnittstelle, Ring 0 (`AMSPORT_R0_SPS`)."
+"Legacy PLC interface, ring 0 (`AMSPORT_R0_SPS`)."
 const R0_SPS = UInt16(400)
-"NC, Ring 0 (`AMSPORT_R0_NC`)."
+"NC, ring 0 (`AMSPORT_R0_NC`)."
 const NC = UInt16(500)
-"ISG, Ring 0 (`AMSPORT_R0_ISG`)."
+"ISG, ring 0 (`AMSPORT_R0_ISG`)."
 const ISG = UInt16(550)
-"CNC, Ring 0 (`AMSPORT_R0_PCS`)."
+"CNC, ring 0 (`AMSPORT_R0_PCS`)."
 const CNC = UInt16(600)
-"TC3-SPS, Ring 0."
+"TC3 PLC, ring 0."
 const R0_PLC_TC3 = UInt16(850)
-"Erste TC3-SPS-Laufzeit (`AMSPORT_R0_PLC_TC3`)."
+"First TC3 PLC runtime (`AMSPORT_R0_PLC_TC3`)."
 const PLC_TC3 = UInt16(851)
-"Zweite TC3-SPS-Laufzeit."
+"Second TC3 PLC runtime."
 const PLC_TC3_2 = UInt16(852)
-"Dritte TC3-SPS-Laufzeit."
+"Third TC3 PLC runtime."
 const PLC_TC3_3 = UInt16(853)
-"Vierte TC3-SPS-Laufzeit."
+"Fourth TC3 PLC runtime."
 const PLC_TC3_4 = UInt16(854)
-"Kurvenscheiben-Steuerung (Cam controller)."
+"Cam controller."
 const CAM_CONTROLLER = UInt16(900)
-"Systemdienst (u. a. Zustand von TwinCAT, Dateizugriff)."
+"System service (TwinCAT state, file access, among others)."
 const SYSTEM_SERVICE = UInt16(10000)
-"Scope-Server."
+"Scope server."
 const SCOPE_SERVER = UInt16(14000)
 
 end # module Ports
@@ -242,7 +242,7 @@ end # module Ports
 """
     DeviceInfo(name, version)
 
-Antwort auf ReadDeviceInfo: Gerätename und Version (Major.Minor.Build).
+Response to ReadDeviceInfo: device name and version (Major.Minor.Build).
 """
 struct DeviceInfo
     name::String

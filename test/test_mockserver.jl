@@ -1,6 +1,6 @@
-# Mockserver über rohe Sockets, unabhängig vom Transport des Pakets.
+# Mock server over raw sockets, independent of the package's transport.
 
-@testitem "MockServer: Kommandos roh" tags = [:integration] setup = [MockSetup] begin
+@testitem "MockServer: raw commands" tags = [:integration] setup = [MockSetup] begin
     using Sockets
     using BeckhoffADS: encode_frame, AMS_REQUEST, AMS_RESPONSE, DeviceInfo,
                        decode_read_device_info_response, decode_read_state_response,
@@ -40,7 +40,7 @@
             @test decode_write_response(p) == 0
             h, p = raw_request(sock, tgt, 2, encode_read_request(0x4020, 9, 5))
             @test decode_read_response(p) == (0, UInt8[0, 1, 2, 3, 0])
-            # Fehler im Speichermodell
+            # Errors in the memory model
             _, p = raw_request(sock, tgt, 2, encode_read_request(0x4020, 70000, 1))
             @test decode_read_response(p)[1] == 0x703
             _, p = raw_request(sock, tgt, 2, encode_read_request(0x4020, 65535, 2))
@@ -52,24 +52,24 @@
             _, p = raw_request(sock, tgt, 2, encode_read_request(0x4025, 0, 4))
             @test decode_read_response(p) == (0, UInt8[0, 0, 1, 0])     # 65536
 
-            # Notifications vorerst nicht unterstützt
+            # Notifications are not supported
             _, p = raw_request(sock, tgt, 6, encode_add_notification_request(0x4020, 0, 1, 4, 0, 0))
             @test decode_add_notification_response(p)[1] == 0x701
-            # unbekanntes Kommando -> AMS-Fehler 0x8
+            # Unknown command -> AMS error 0x8
             h, p = raw_request(sock, tgt, 42, UInt8[])
             @test h.errorcode == 0x8
-            # Nutzdaten passen nicht zum Kommando -> Ergebnis 0x705
+            # Payload does not match the command -> result 0x705
             h, p = raw_request(sock, tgt, 2, UInt8[1, 2, 3])
             @test h.errorcode == 0
             @test decode_read_response(p)[1] == 0x705
 
-            # falscher Zielport / falsche NetId -> AMS-Kopf-Fehler 0x6 / 0x7
+            # Wrong target port / wrong NetId -> AMS header error 0x6 / 0x7
             h, _ = raw_request(sock, AmsAddr(server.netid, 852), 4, UInt8[])
             @test h.errorcode == 0x6
             h, _ = raw_request(sock, AmsAddr("9.9.9.9.1.1", 851), 4, UInt8[])
             @test h.errorcode == 0x7
 
-            # Zähler und Mitschnitt der rohen Frames
+            # Counter and capture of the raw frames
             frame = encode_frame(tgt, src, 4, AMS_REQUEST, 4711, UInt8[])
             n = server.request_count
             write(sock, frame)
@@ -84,7 +84,7 @@
     end
 end
 
-@testitem "MockServer: kaputte Frames, mehrere Clients, close" tags = [:integration] setup = [MockSetup] begin
+@testitem "MockServer: broken frames, several clients, close" tags = [:integration] setup = [MockSetup] begin
     using Sockets
     using BeckhoffADS: decode_read_state_response
     MockServer = MockSetup.MockServer
@@ -93,19 +93,19 @@ end
     server = MockServer.start()
     tgt = MockSetup.target(server)
     try
-        for junk in (UInt8[0x01, 0x00, 0x20, 0x00, 0x00, 0x00],             # reserviert ≠ 0
-                     UInt8[0x00, 0x00, 0xff, 0xff, 0xff, 0xff],             # riesige Länge
-                     UInt8[0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5],  # < AMS-Kopf
-                     vcat(UInt8[0x00, 0x00, 0x20, 0x00, 0x00, 0x00], fill(0xff, 32)))  # AMS-Länge falsch
+        for junk in (UInt8[0x01, 0x00, 0x20, 0x00, 0x00, 0x00],             # reserved ≠ 0
+                     UInt8[0x00, 0x00, 0xff, 0xff, 0xff, 0xff],             # huge length
+                     UInt8[0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5],  # < AMS header
+                     vcat(UInt8[0x00, 0x00, 0x20, 0x00, 0x00, 0x00], fill(0xff, 32)))  # wrong AMS length
             sock = connect(ip"127.0.0.1", server.tcp_port)
             write(sock, junk)
-            # Server schließt die Verbindung: Lesen endet mit EOF.
+            # The server closes the connection: reading ends with EOF.
             @test isempty(read(sock))
             close(sock)
         end
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 0)
 
-        # Server läuft weiter; zwei Clients gleichzeitig.
+        # The server keeps running; two clients at the same time.
         a = connect(ip"127.0.0.1", server.tcp_port)
         b = connect(ip"127.0.0.1", server.tcp_port)
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 2)
@@ -114,7 +114,7 @@ end
         @test decode_read_state_response(pa)[1] == 0
         @test decode_read_state_response(pb)[1] == 0
 
-        # disconnect_clients! trennt alle; send_raw! erreicht alle.
+        # disconnect_clients! disconnects all; send_raw! reaches all.
         MockServer.send_raw!(server, UInt8[0xaa, 0xbb])
         @test read(a, 2) == [0xaa, 0xbb]
         @test read(b, 2) == [0xaa, 0xbb]
@@ -123,7 +123,7 @@ end
         @test isempty(read(b))
         close(a); close(b)
 
-        # close beendet auch verbundene Clients.
+        # close also ends connected clients.
         c = connect(ip"127.0.0.1", server.tcp_port)
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 1)
         close(server)

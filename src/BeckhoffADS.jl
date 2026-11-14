@@ -1,8 +1,8 @@
 """
     BeckhoffADS
 
-Native Julia-Implementierung des ADS-Protokolls (Automation Device Specification)
-für TwinCAT-3-Steuerungen. Kein Beckhoff-Produkt.
+Native Julia implementation of the ADS protocol (Automation Device Specification)
+for TwinCAT 3 controllers. Not a Beckhoff product.
 """
 module BeckhoffADS
 

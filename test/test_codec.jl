@@ -1,11 +1,11 @@
-@testitem "Codec: Grundtypen" tags = [:unit] begin
+@testitem "Codec: primitive types" tags = [:unit] begin
     using BeckhoffADS: plc_sizeof, decode, encode, PLCPrimitive
 
     @test plc_sizeof(Bool) == 1
     @test plc_sizeof(Int16) == 2
     @test plc_sizeof(Float64) == 8
 
-    # Feste Bytefolgen (Little-Endian).
+    # Fixed byte sequences (little-endian).
     @test encode(Int16(-2)) == [0xfe, 0xff]
     @test encode(0x12345678) == [0x78, 0x56, 0x34, 0x12]
     @test encode(1.0f0) == [0x00, 0x00, 0x80, 0x3f]
@@ -38,23 +38,23 @@ end
     s5 = PLCString(5)
     @test plc_sizeof(s5) == 6
     @test juliatype(s5) === String
-    # Windows-1252 (Standard): ä = 0xE4, € = 0x80
+    # Windows-1252 (default): ä = 0xE4, € = 0x80
     @test encode(s5, "Hä€") == [0x48, 0xe4, 0x80, 0x00, 0x00, 0x00]
     @test decode(s5, [0x48, 0xe4, 0x80, 0x00, 0x00, 0x00]) == "Hä€"
-    # Müll nach dem Nullbyte wird ignoriert
+    # Garbage after the null byte is ignored
     @test decode(s5, [0x48, 0xe4, 0x80, 0x00, 0x41, 0x42]) == "Hä€"
-    # kein Nullbyte im Puffer: ganzer Puffer
+    # No null byte in the buffer: the whole buffer is used
     @test decode(s5, [0x41, 0x42, 0x43, 0x44, 0x45, 0x46]) == "ABCDEF"
     @test decode(s5, zeros(UInt8, 6)) == ""
-    # genau n Byte passen, n + 1 nicht
+    # Exactly n bytes fit, n + 1 do not
     @test encode(s5, "ABCDE") == [0x41, 0x42, 0x43, 0x44, 0x45, 0x00]
     e = try encode(s5, "ABCDEF") catch ex ex end
     @test e isa ArgumentError && occursin("STRING(5)", e.msg)
-    # nicht darstellbare Zeichen, Nullzeichen
+    # Characters that cannot be represented, null character
     @test_throws ArgumentError encode(s5, "😀")
-    @test_throws ArgumentError encode(s5, "\u0080")      # C1-Zeichen ohne Windows-1252-Platz
+    @test_throws ArgumentError encode(s5, "\u0080")      # C1 character without a Windows-1252 code point
     @test_throws ArgumentError encode(s5, "a\0b")
-    # Bytes 0x80–0xFF in beide Richtungen
+    # Bytes 0x80–0xFF in both directions
     @test decode(PLCString(1), [0x8a, 0x00]) == "Š"
     @test decode(PLCString(1), [0x9f, 0x00]) == "Ÿ"
     @test decode(PLCString(2), [0xdf, 0xfc, 0x00]) == "ßü"
@@ -65,9 +65,9 @@ end
     @test encode(PLCString(6), "Hä€"; encoding = :utf8) ==
           [0x48, 0xc3, 0xa4, 0xe2, 0x82, 0xac, 0x00]
     @test decode(PLCString(6), [0x48, 0xc3, 0xa4, 0xe2, 0x82, 0xac, 0x00]; encoding = :utf8) == "Hä€"
-    @test_throws ArgumentError encode(s5, "Hä€"; encoding = :utf8)       # 6 Byte > 5
+    @test_throws ArgumentError encode(s5, "Hä€"; encoding = :utf8)       # 6 bytes > 5
     @test encode(PLCString(4), "😀"; encoding = :utf8) == [0xf0, 0x9f, 0x98, 0x80, 0x00]
-    # STRING(0), falsche Puffergröße, unbekannte Kodierung
+    # STRING(0), wrong buffer size, unknown encoding
     @test encode(PLCString(0), "") == [0x00]
     @test decode(PLCString(0), [0x00]) == ""
     @test_throws ArgumentError decode(s5, zeros(UInt8, 5))
@@ -82,20 +82,20 @@ end
 
     w3 = PLCString(3; wide = true)
     @test plc_sizeof(w3) == 8
-    # 😀 = U+1F600 = Surrogatpaar D83D DE00
+    # 😀 = U+1F600 = surrogate pair D83D DE00
     @test encode(w3, "a😀") == [0x61, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0x00, 0x00]
     @test decode(w3, [0x61, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0x00, 0x00]) == "a😀"
     @test encode(w3, "€ä") == [0xac, 0x20, 0xe4, 0x00, 0x00, 0x00, 0x00, 0x00]
-    @test decode(w3, [0x41, 0x00, 0x00, 0x00, 0x42, 0x00, 0x43, 0x00]) == "A"     # Müll danach
-    @test decode(PLCString(1; wide = true), [0x41, 0x00, 0x42, 0x00]) == "AB"     # ohne Null
+    @test decode(w3, [0x41, 0x00, 0x00, 0x00, 0x42, 0x00, 0x43, 0x00]) == "A"     # garbage after it
+    @test decode(PLCString(1; wide = true), [0x41, 0x00, 0x42, 0x00]) == "AB"     # without null
     @test encode(w3, "abc") == [0x61, 0x00, 0x62, 0x00, 0x63, 0x00, 0x00, 0x00]
     @test_throws ArgumentError encode(w3, "abcd")
-    @test_throws ArgumentError encode(w3, "ab😀")       # 4 Codeeinheiten
+    @test_throws ArgumentError encode(w3, "ab😀")       # 4 code units
     @test_throws ArgumentError encode(w3, "a\0")
     @test_throws ArgumentError decode(w3, zeros(UInt8, 7))
 end
 
-@testitem "Codec: Zeit-Typen" tags = [:unit] begin
+@testitem "Codec: time types" tags = [:unit] begin
     using Dates
     using BeckhoffADS: PLCTime, decode, encode, plc_sizeof, juliatype, plctype
 
@@ -123,7 +123,7 @@ end
     @test encode(D, Date(1970, 1, 1)) == [0, 0, 0, 0]
     @test encode(D, Date(2000, 1, 1)) == [0x80, 0x43, 0x6d, 0x38]           # 946684800 s
     @test decode(D, [0x80, 0x43, 0x6d, 0x38]) == Date(2000, 1, 1)
-    @test decode(D, [0x90, 0x51, 0x6d, 0x38]) == Date(2000, 1, 1)           # +3600 s: Tagesanfang
+    @test decode(D, [0x90, 0x51, 0x6d, 0x38]) == Date(2000, 1, 1)           # +3600 s: start of day
     @test decode(D, [0xff, 0xff, 0xff, 0xff]) == Date(2106, 2, 7)
     @test_throws ArgumentError encode(D, Date(1969, 12, 31))
     @test_throws ArgumentError encode(D, Date(2106, 2, 8))
@@ -153,7 +153,7 @@ end
     @test_throws ArgumentError plctype(String)
 end
 
-@testitem "Codec: Arrays (Reihenfolge 1D/2D/3D, Strings)" tags = [:unit] begin
+@testitem "Codec: arrays (order 1D/2D/3D, strings)" tags = [:unit] begin
     using Dates
     using BeckhoffADS: PLCArray, PLCPrim, PLCString, PLCTime, decode, encode, plc_sizeof, juliatype
 
@@ -164,19 +164,19 @@ end
     @test_throws ArgumentError encode(a1, [1, 2])
     @test_throws InexactError encode(a1, [1, 2, 70000])
 
-    # ARRAY [1..2, 0..2] OF INT: in der SPS läuft der letzte Index am schnellsten,
-    # Speicher = [1,0] [1,1] [1,2] [2,0] [2,1] [2,2].
+    # ARRAY [1..2, 0..2] OF INT: in the PLC the last index varies fastest,
+    # memory = [1,0] [1,1] [1,2] [2,0] [2,1] [2,2].
     a2 = PLCArray(PLCPrim(Int16), (2, 3); lower = (1, 0))
     @test a2.lower == (1, 0)
     @test juliatype(a2) === Matrix{Int16}
     bytes = UInt8[1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0]
     m = decode(a2, bytes)
     @test m == Int16[1 2 3; 4 5 6]
-    @test m[2, 1] == 4                 # SPS-Element [2, 0]
+    @test m[2, 1] == 4                 # PLC element [2, 0]
     @test encode(a2, Int16[1 2 3; 4 5 6]) == bytes
     @test_throws ArgumentError encode(a2, Int16[1 2; 3 4; 5 6])
 
-    # 3D: ARRAY [0..1, 0..2, 0..3] OF BYTE, Byte k = i*12 + j*4 + l
+    # 3D: ARRAY [0..1, 0..2, 0..3] OF BYTE, byte k = i*12 + j*4 + l
     a3 = PLCArray(PLCPrim(UInt8), (2, 3, 4))
     raw = UInt8.(0:23)
     A = decode(a3, raw)
@@ -184,7 +184,7 @@ end
     @test all(A[i+1, j+1, l+1] == i * 12 + j * 4 + l for i in 0:1, j in 0:2, l in 0:3)
     @test encode(a3, A) == raw
 
-    # Arrays aus Strings, Zeit, WSTRING
+    # Arrays of strings, time, WSTRING
     as = PLCArray(PLCString(3), 2)
     @test encode(as, ["ab", "€"]) == [0x61, 0x62, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00]
     @test decode(as, [0x61, 0x62, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00]) == ["ab", "€"]
@@ -194,7 +194,7 @@ end
     @test decode(at, UInt8[0x01, 0, 0, 0, 0x02, 0, 0, 0]) == [Millisecond(1), Millisecond(2)]
     aw = PLCArray(PLCString(1; wide = true), (1, 2))
     @test decode(aw, UInt8[0x41, 0, 0, 0, 0x42, 0, 0, 0]) == ["A" "B"]
-    # Array von Arrays
+    # Array of arrays
     aa = PLCArray(PLCArray(PLCPrim(UInt8), 2), 2)
     @test decode(aa, UInt8[1, 2, 3, 4]) == [UInt8[1, 2], UInt8[3, 4]]
     @test_throws ArgumentError PLCArray(PLCPrim(Int16), (0,))
@@ -237,7 +237,7 @@ end
     @test n.elem isa PLCArray && juliatype(n) === Vector{Vector{Int16}}
     @test parse_plctype("ARRAY [0..1, 0..2, 0..3] OF BYTE", 24).dims == (2, 3, 4)
 
-    # unbekannte Typen: rohe Bytes
+    # Unknown types: raw bytes
     @test parse_plctype("ST_Motor", 12) == PLCRaw(12)
     @test parse_plctype("E_State", 2) == PLCRaw(2)
     @test parse_plctype("POINTER TO INT", 8) == PLCRaw(8)
@@ -245,9 +245,9 @@ end
     @test parse_plctype("ARRAY [0..9] OF ST_Foo", 70) == PLCRaw(70)
     @test parse_plctype("LDATE", 8) == PLCRaw(8)
 
-    # Fehler: Größe passt nicht, kaputte Angaben
+    # Errors: size does not match, invalid specifications
     e = try parse_plctype("INT", 4) catch ex ex end
-    @test e isa ArgumentError && occursin("2 Byte", e.msg) && occursin("4 Byte", e.msg)
+    @test e isa ArgumentError && occursin("2 bytes", e.msg) && occursin("4 bytes", e.msg)
     @test_throws ArgumentError parse_plctype("STRING(80)", 80)
     @test_throws ArgumentError parse_plctype("ARRAY [0..9] OF INT", 18)
     @test_throws ArgumentError parse_plctype("ARRAY [5..2] OF INT", 8)
@@ -255,7 +255,7 @@ end
     @test_throws ArgumentError parse_plctype("INT", -1)
 end
 
-@testitem "Codec: PLCRaw, PLCPrim-Konvertierung, plctype" tags = [:unit] begin
+@testitem "Codec: PLCRaw, PLCPrim conversion, plctype" tags = [:unit] begin
     using BeckhoffADS: PLCRaw, PLCPrim, decode, encode, juliatype, plctype, plc_sizeof
 
     r = PLCRaw(3)
@@ -263,7 +263,7 @@ end
     @test decode(r, view(UInt8[9, 1, 2, 3], 2:4)) == UInt8[1, 2, 3]
     @test encode(r, UInt8[1, 2, 3]) == UInt8[1, 2, 3]
     @test_throws ArgumentError encode(r, UInt8[1, 2])
-    @test encode(PLCRaw(2), Int16(-2)) == [0xfe, 0xff]       # Wert fester Größe in Alias
+    @test encode(PLCRaw(2), Int16(-2)) == [0xfe, 0xff]       # fixed-size value into an alias
     @test_throws ArgumentError encode(PLCRaw(2), Int32(1))
 
     p = PLCPrim(Int16)

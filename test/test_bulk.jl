@@ -1,6 +1,6 @@
-# Sum-Kommandos (roh und über Namen), SymbolGroup, Abnahmetest des Hauptanwendungsfalls.
+# Sum commands (raw and by name), SymbolGroup, cyclic bulk read of mixed variables.
 
-@testitem "Sum: Layout der gesendeten Bytes (von Hand hergeleitet)" tags = [:integration] setup = [MockSetup] begin
+@testitem "Sum: layout of the sent bytes (derived by hand)" tags = [:integration] setup = [MockSetup] begin
     using Sockets
     using BeckhoffADS: sum_read, sum_write, sum_readwrite, encode_readwrite_request,
                        decode_readwrite_response
@@ -14,8 +14,8 @@
         write(plc, 0x4020, 0, UInt8[0xaa, 0xbb])
         write(plc, 0x4020, 10, UInt8[1, 2, 3, 4])
 
-        # 0xF080: ReadWrite(Group 0xF080, Offset N = 2, Leselänge 4*2 + 2 + 4 = 14,
-        # Schreiblänge 24), dann 2 × (Group, Offset, Länge)
+        # 0xF080: ReadWrite(group 0xF080, offset N = 2, read length 4*2 + 2 + 4 = 14,
+        # write length 24), then 2 × (group, offset, length)
         r = sum_read(plc, [(0x4020, 0, 2), (0x4020, 10, 4)])
         @test command() == [0x09, 0x00]
         @test payload() == UInt8[0x80, 0xf0, 0, 0, 0x02, 0, 0, 0, 0x0e, 0, 0, 0, 0x18, 0, 0, 0,
@@ -23,7 +23,7 @@
                                  0x20, 0x40, 0, 0, 0x0a, 0, 0, 0, 0x04, 0, 0, 0]
         @test r == [(result = 0x0, data = UInt8[0xaa, 0xbb]), (result = 0x0, data = UInt8[1, 2, 3, 4])]
 
-        # 0xF081: Leselänge 4*2 = 8, Schreiblänge 24 + 6 = 30, Köpfe, dann alle Daten
+        # 0xF081: read length 4*2 = 8, write length 24 + 6 = 30, headers, then all data
         r = sum_write(plc, [(0x4020, 0x20, UInt8[0xaa, 0xbb]), (0x4020, 0x30, UInt8[1, 2, 3, 4])])
         @test payload() == UInt8[0x81, 0xf0, 0, 0, 0x02, 0, 0, 0, 0x08, 0, 0, 0, 0x1e, 0, 0, 0,
                                  0x20, 0x40, 0, 0, 0x20, 0, 0, 0, 0x02, 0, 0, 0,
@@ -33,7 +33,7 @@
         @test read(plc, 0x4020, 0x20, 2) == [0xaa, 0xbb]
         @test read(plc, 0x4020, 0x30, 4) == [1, 2, 3, 4]
 
-        # 0xF082: Leselänge 8*2 + 4 + 0 = 20, Schreiblänge 32 + 3 = 35
+        # 0xF082: read length 8*2 + 4 + 0 = 20, write length 32 + 3 = 35
         r = sum_readwrite(plc, [(0xF003, 0, 4, codeunits("A.b")), (0x4020, 0, 0, UInt8[])])
         @test payload() == UInt8[0x82, 0xf0, 0, 0, 0x02, 0, 0, 0, 0x14, 0, 0, 0, 0x23, 0, 0, 0,
                                  0x03, 0xf0, 0, 0, 0, 0, 0, 0, 0x04, 0, 0, 0, 0x03, 0, 0, 0,
@@ -43,8 +43,8 @@
         @test r[2] == (result = 0x0702, data = UInt8[])
         @test MockServer.handle_count(server) == 1
 
-        # Antwort des Mockservers über einen rohen Socket gegen feste Bytes: Ergebnisse,
-        # danach die Daten in angefragter Länge (fehlgeschlagener Eintrag mit Nullbytes).
+        # Mock server response over a raw socket against fixed bytes: results, then the
+        # data in the requested length (failed entry filled with null bytes).
         sock = connect(ip"127.0.0.1", server.tcp_port)
         req = encode_readwrite_request(0xF080, 2, 11,
                                        UInt8[0x20, 0x40, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0,
@@ -59,7 +59,7 @@
     end
 end
 
-@testitem "Sum: Teilfehler, Verschachtelung, leere Liste" tags = [:integration] setup = [MockSetup] begin
+@testitem "Sum: partial errors, nesting, empty list" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: sum_read, sum_write, sum_readwrite
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -69,13 +69,13 @@ end
         r = sum_read(plc, [(0x4020, 0, 1), (0x9999, 0, 1), (0x4020, 70000, 2), (0x4020, 1, 1)])
         @test [x.result for x in r] == [0, 0x702, 0x703, 0]
         @test r[1].data == [7] && r[4].data == [8]
-        # verschachteltes Sum-Kommando wird abgelehnt
+        # A nested sum command is rejected
         @test sum_read(plc, [(0xF080, 1, 4)])[1].result == 0x701
         @test sum_write(plc, [(0xF081, 1, UInt8[1])])[1].result == 0x701
         @test sum_readwrite(plc, [(0xF082, 1, 4, UInt8[])])[1].result == 0x701
         w = sum_write(plc, [(0x4020, 5, UInt8[1]), (0x9999, 0, UInt8[1])])
         @test [x.result for x in w] == [0, 0x702]
-        # leere Liste: kein Netzwerk
+        # Empty list: no network access
         n0 = server.request_count
         @test isempty(sum_read(plc, []))
         @test isempty(sum_write(plc, []))
@@ -88,7 +88,7 @@ end
     end
 end
 
-@testitem "Sum: Aufteilung (500 Einträge, Größenlimit)" tags = [:integration] setup = [MockSetup] begin
+@testitem "Sum: splitting (500 entries, size limit)" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: sum_read, sum_write
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -100,22 +100,22 @@ end
         r = sum_read(plc, reqs)
         @test server.request_count - n0 == 3              # 500 + 500 + 1
         @test all(r[i].result == 0 && r[i].data == [UInt8((i - 1) % 256)] for i in 1:1001)
-        # Gerät lehnt mehr als 500 ab: ohne Aufteilung Fehler für das ganze Kommando
+        # The device rejects more than 500: without splitting, error for the whole command
         e = try sum_read(plc, reqs[1:501]; max_entries = 600) catch ex ex end
         @test e isa ADSError && e.code == 0x70b
         n0 = server.request_count
         sum_read(plc, reqs[1:250]; max_entries = 100)
         @test server.request_count - n0 == 3
-        # Größenlimit: je Eintrag 12 Byte Anfrage, 4 + 10 Byte Antwort -> 7 je Kommando
+        # Size limit: 12 bytes of request and 4 + 10 bytes of response per entry -> 7 per command
         n0 = server.request_count
         r = sum_read(plc, [(0x4020, 10i, 10) for i in 0:19]; max_bytes = 100)
         @test server.request_count - n0 == 3
         @test all(r[i+1].data == UInt8[(10i + k) % 256 for k in 0:9] for i in 0:19)
-        # ein Eintrag größer als das Limit: allein in einem Kommando
+        # An entry larger than the limit: alone in one command
         n0 = server.request_count
         r = sum_read(plc, [(0x4020, 0, 200), (0x4020, 0, 1)]; max_bytes = 100)
         @test server.request_count - n0 == 2 && length(r[1].data) == 200
-        # Schreiben wird ebenfalls aufgeteilt
+        # Writes are split as well
         n0 = server.request_count
         w = sum_write(plc, [(0x4020, 2000 + i, UInt8[i % 256]) for i in 0:599])
         @test server.request_count - n0 == 2 && all(x -> x.result == 0, w)
@@ -127,7 +127,7 @@ end
     end
 end
 
-@testitem "Sum: kaputte Antworten" tags = [:integration] setup = [MockSetup] begin
+@testitem "Sum: broken responses" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: sum_read, sum_write, sum_readwrite, ProtocolError
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -137,25 +137,25 @@ end
     err(f) = try f(); nothing catch ex ex end
     try
         rq = [(0x4020, 0, 2), (0x4020, 2, 2)]
-        hook!(0xF080, (res, out) -> (res, out[1:end-1]))                 # zu kurz
+        hook!(0xF080, (res, out) -> (res, out[1:end-1]))                 # too short
         @test err(() -> sum_read(plc, rq)) isa ProtocolError
-        hook!(0xF080, (res, out) -> (res, vcat(out, 0x00)))              # zu lang
+        hook!(0xF080, (res, out) -> (res, vcat(out, 0x00)))              # too long
         e = err(() -> sum_read(plc, rq))
         @test e isa ADSError && e.code == 0x705
-        hook!(0xF080, (res, out) -> (res, UInt8[1, 2]))                  # nicht einmal die Ergebnisse
+        hook!(0xF080, (res, out) -> (res, UInt8[1, 2]))                  # not even the results
         @test err(() -> sum_read(plc, rq)) isa ProtocolError
-        hook!(0xF080, (res, out) -> (0x0701, UInt8[]))                   # ganzes Kommando abgelehnt
+        hook!(0xF080, (res, out) -> (0x0701, UInt8[]))                   # whole command rejected
         e = err(() -> sum_read(plc, rq))
         @test e isa ADSError && e.code == 0x701
         hook!(0xF081, (res, out) -> (res, out[1:end-1]))
         @test err(() -> sum_write(plc, [(0x4020, 0, UInt8[1])])) isa ProtocolError
-        hook!(0xF082, (res, out) -> (res, (o = copy(out); o[5:8] .= 0xff; o)))  # Länge > angefragt
+        hook!(0xF082, (res, out) -> (res, (o = copy(out); o[5:8] .= 0xff; o)))  # length > requested
         @test err(() -> sum_readwrite(plc, [(0xF003, 0, 4, codeunits("A.b"))])) isa ProtocolError
-        hook!(0xF082, (res, out) -> (res, out[1:end-1]))                 # Daten fehlen
+        hook!(0xF082, (res, out) -> (res, out[1:end-1]))                 # data missing
         @test err(() -> sum_readwrite(plc, [(0xF003, 0, 4, codeunits("A.b"))])) isa ProtocolError
-        hook!(0xF082, (res, out) -> (res, vcat(out, 0x00)))              # Daten über die Längen hinaus
+        hook!(0xF082, (res, out) -> (res, vcat(out, 0x00)))              # data beyond the lengths
         @test err(() -> sum_readwrite(plc, [(0xF003, 0, 100, codeunits("A.b"))])) isa ProtocolError
-        # auch über die Namensebene sauber
+        # Also reported cleanly through access by name
         hook!(0xF082, (res, out) -> (res, out[1:end-1]))
         @test err(() -> read(plc, ["A.b", "A.b2"])) isa ProtocolError
         server.readwrite_hook = nothing
@@ -168,7 +168,7 @@ end
     end
 end
 
-@testitem "Sammel: read/write über Namen, NamedTuple, Fehler je Eintrag" tags = [:integration] setup = [MockSetup] begin
+@testitem "Bulk: read/write by name, NamedTuple, per-entry errors" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: ADSBulkError, isnotfound
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -183,19 +183,19 @@ end
         names = ["MAIN.a", "MAIN.b", "GVL.c"]
         n0 = server.request_count
         @test read(plc, names) == Any[Int16(1), 2.5, "x"]
-        @test server.request_count - n0 == 2               # Auflösen + Lesen
+        @test server.request_count - n0 == 2               # resolve + read
         fr = MockServer.received_frames(server)
-        @test group_of(fr[end-1]) == 0xF082 && offset_of(fr[end-1]) == 6   # 3 Infos + 3 Handles
+        @test group_of(fr[end-1]) == 0xF082 && offset_of(fr[end-1]) == 6   # 3 infos + 3 handles
         @test group_of(fr[end]) == 0xF080 && offset_of(fr[end]) == 3
         n0 = server.request_count
         @test read(plc, (a = "MAIN.a", c = "GVL.c")) == (a = Int16(1), c = "x")
         @test read(plc, (:b => "MAIN.b", :a => "main.A")) == (b = 2.5, a = Int16(1))
         @test read(plc, ["MAIN.a", "main.a", "MAIN.d"]) == Any[Int16(1), Int16(1), Int32[1, 2, 3]]
-        @test server.request_count - n0 == 2 + 3          # je ein Roundtrip; MAIN.d neu: Info + Handle + Lesen
+        @test server.request_count - n0 == 2 + 3          # one round trip each; MAIN.d is new: info + handle + read
         @test read(plc, String[]) == Any[]
         @test read(plc, ()) == NamedTuple()
 
-        # Fehler je Eintrag
+        # Per-entry errors
         e = try read(plc, ["MAIN.a", "X.y", "X.z"]) catch ex ex end
         @test e isa ADSBulkError
         @test first.(e.errors) == ["X.y", "X.z"]
@@ -206,7 +206,7 @@ end
         @test v[1] === Int16(1) && v[2] isa ADSError && v[2].code == 0x710
         @test_throws ArgumentError read(plc, names; onerror = :ignore)
 
-        # Sammel-Schreiben
+        # Bulk write
         n0 = server.request_count
         @test write(plc, ["MAIN.a" => 5, "MAIN.b" => 1, "GVL.c" => "äö", "MAIN.d" => [7, 8, 9]]) === nothing
         @test server.request_count - n0 == 1
@@ -214,12 +214,12 @@ end
         @test MockServer.symbol_value(server, "MAIN.b") == [0, 0, 0, 0, 0, 0, 0xf0, 0x3f]
         @test MockServer.symbol_value(server, "GVL.c")[1:3] == [0xe4, 0xf6, 0x00]
         @test MockServer.symbol_value(server, "MAIN.d") == [7, 0, 0, 0, 8, 0, 0, 0, 9, 0, 0, 0]
-        # Konvertierungsfehler vor dem Senden: nichts geschrieben
+        # Conversion error before sending: nothing written
         n0 = server.request_count
         @test_throws InexactError write(plc, ["MAIN.b" => 0, "MAIN.a" => 70000])
         @test server.request_count == n0
         @test MockServer.symbol_value(server, "MAIN.b") == [0, 0, 0, 0, 0, 0, 0xf0, 0x3f]
-        # unbekannter Name: die anderen werden geschrieben
+        # Unknown name: the others are written
         e = try write(plc, ["MAIN.a" => 6, "X.y" => 1]) catch ex ex end
         @test e isa ADSBulkError && first.(e.errors) == ["X.y"]
         @test MockServer.symbol_value(server, "MAIN.a") == [0x06, 0x00]
@@ -232,7 +232,7 @@ end
     end
 end
 
-@testitem "Sammel: Symbolversion, Typwechsel, viele Symbole" tags = [:integration] setup = [MockSetup] begin
+@testitem "Bulk: symbol version, type change, many symbols" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.a", "INT", 1)
@@ -245,39 +245,39 @@ end
         MockServer.bump_symbol_version!(server)
         n0 = server.request_count
         @test read(plc, names) == Any[Int16(1), "ab", 1.5f0]
-        @test server.request_count - n0 == 3              # 0x711, Auflösen, Lesen
-        # Typ und Größe ändern sich
+        @test server.request_count - n0 == 3              # 0x711, resolve, read
+        # Type and size change
         MockServer.add_typed_symbol!(server, "MAIN.a", "LINT", -5)
         MockServer.add_typed_symbol!(server, "MAIN.b", "WSTRING(8)", "Ωmega")
         MockServer.bump_symbol_version!(server)
         @test read(plc, names) == Any[Int64(-5), "Ωmega", 1.5f0]
-        # ein einzelner Handle serverseitig weg (0x710): nur dieser wird erneuert
+        # A single handle gone on the server (0x710): only this one is renewed
         write(plc, 0xF006, 0, plc.symcache["main.c"].handle)
         @test read(plc, names) == Any[Int64(-5), "Ωmega", 1.5f0]
-        # Symbol entfernt: Fehler nur für diesen Eintrag
+        # Symbol removed: error for this entry only
         MockServer.remove_symbol!(server, "MAIN.c")
         MockServer.bump_symbol_version!(server)
         v = read(plc, names; onerror = :return)
         @test v[1] == -5 && v[2] == "Ωmega" && v[3] isa ADSError && v[3].code == 0x710
-        # Sammel-Schreiben nach Versionswechsel
+        # Bulk write after a version change
         MockServer.add_typed_symbol!(server, "MAIN.c", "REAL", 0.0f0)
         MockServer.bump_symbol_version!(server)
         write(plc, ["MAIN.a" => 3, "MAIN.c" => 2])
         @test MockServer.get_value(server, "MAIN.a") == 3
         @test MockServer.get_value(server, "MAIN.c") == 2.0f0
 
-        # 600 Symbole: Auflösen und Lesen werden aufgeteilt
+        # 600 symbols: resolving and reading are split
         for i in 1:600
             MockServer.add_symbol!(server, "GVL.v$i", "DINT", 4; value = reinterpret(UInt8, [Int32(i)]))
         end
         many = ["GVL.v$i" for i in 1:600]
         n0 = server.request_count
         @test read(plc, many) == Any[Int32(i) for i in 1:600]
-        @test server.request_count - n0 == 3 + 2          # 1200 Auflöse-Einträge, 600 Lese-Einträge
+        @test server.request_count - n0 == 3 + 2          # 1200 resolve entries, 600 read entries
         n0 = server.request_count
         @test read(plc, many) == Any[Int32(i) for i in 1:600]
         @test server.request_count - n0 == 2
-        @test MockServer.handle_count(server) == 602    # a (neu), c, 600; b noch mit altem Handle im Cache
+        @test MockServer.handle_count(server) == 602    # a (new), c, 600; b still has its old handle in the cache
         close(plc)
         @test MockServer.handle_count(server) == 0
     finally
@@ -286,7 +286,7 @@ end
     end
 end
 
-@testitem "Abnahme: 30 Variablen zyklisch in einem Roundtrip" tags = [:integration] setup = [MockSetup] begin
+@testitem "Bulk: 30 variables cyclically in one round trip" tags = [:integration] setup = [MockSetup] begin
     using Dates
     median(x) = (s = sort(x); n = length(s); isodd(n) ? s[(n+1)÷2] : (s[n÷2] + s[n÷2+1]) / 2)
     MockServer = MockSetup.MockServer
@@ -311,7 +311,7 @@ end
         ("GVL.dDate", "DATE", Date(2026, 11, 13)),
         ("GVL.dtStamp", "DT", DateTime(2026, 11, 13, 8, 15, 0)),
         ("GVL.tLtime", "LTIME", Nanosecond(123456789)),
-        ("GVL.sName", "STRING", "Förderband 1"),
+        ("GVL.sName", "STRING", "Conveyor 1 (ä)"),
         ("GVL.sLong", "STRING(255)", repeat("x", 200)),
         ("GVL.wText", "WSTRING(10)", "Ωmega"),
         ("GVL.aInt", "ARRAY [0..9] OF INT", Int16.(1:10)),
@@ -323,44 +323,45 @@ end
     for (n, t, v) in defs
         MockServer.add_typed_symbol!(server, n, t, v)
     end
-    # drei Variablen mit von Hand hergeleiteten Bytes (nicht über den Codec)
+    # Three variables with hand-derived bytes (not via the codec). GVL.sShort holds a
+    # Windows-1252 string with non-ASCII characters (è = 0xE8, € = 0x80).
     MockServer.add_symbol!(server, "GVL.nInt", "INT", 2; value = UInt8[0x2e, 0xfb])     # -1234
-    MockServer.add_symbol!(server, "GVL.sShort", "STRING(20)", 21;                       # "Größe: 5 €"
-                           value = UInt8[0x47, 0x72, 0xf6, 0xdf, 0x65, 0x3a, 0x20, 0x35, 0x20, 0x80,
+    MockServer.add_symbol!(server, "GVL.sShort", "STRING(20)", 21;                       # "Crème: 5 €"
+                           value = UInt8[0x43, 0x72, 0xe8, 0x6d, 0x65, 0x3a, 0x20, 0x35, 0x20, 0x80,
                                          zeros(UInt8, 11)...])
     MockServer.add_symbol!(server, "GVL.stMotor", "ST_Motor", 12; value = UInt8.(1:12))
     names = vcat(first.(defs), ["GVL.nInt", "GVL.sShort", "GVL.stMotor"])
-    expected = Any[last.(defs)..., Int16(-1234), "Größe: 5 €", UInt8.(1:12)]
+    expected = Any[last.(defs)..., Int16(-1234), "Crème: 5 €", UInt8.(1:12)]
     @test length(names) == 30
 
     plc = MockSetup.connect(server)
     try
-        # erster Zugriff baut den Cache auf: 1× Auflösen (Sum-ReadWrite), 1× Lesen
+        # The first access builds the cache: 1× resolve (sum ReadWrite), 1× read
         n0 = server.request_count
         v = read(plc, names)
         @test server.request_count - n0 == 2
         @test v == expected
         @test all(typeof(v[i]) === typeof(expected[i]) for i in 1:30)
-        # Zyklen mit zwischendurch geänderten Werten: je genau EIN Frame
+        # Cycles with values changed in between: exactly ONE frame each
         for k in 1:5
             MockServer.set_value!(server, "GVL.nDint", Int32(k))
-            MockServer.set_value!(server, "GVL.sName", "Zyklus $k")
+            MockServer.set_value!(server, "GVL.sName", "cycle $k")
             MockServer.set_value!(server, "GVL.aReal", Float32[k 0 0 0; 0 0 0 -k])
             MockServer.set_symbol_value!(server, "GVL.nInt", UInt8[k, 0x00])
             n0 = server.request_count
             v = read(plc, names)
             @test server.request_count - n0 == 1
             @test v[8] === Int32(k)
-            @test v[20] == "Zyklus $k"
+            @test v[20] == "cycle $k"
             @test v[24] == Float32[k 0 0 0; 0 0 0 -k]
             @test v[28] === Int16(k)
-            @test v[22] == "Ωmega" && v[29] == "Größe: 5 €"
+            @test v[22] == "Ωmega" && v[29] == "Crème: 5 €"
         end
-        expected[8] = Int32(5); expected[20] = "Zyklus 5"
+        expected[8] = Int32(5); expected[20] = "cycle 5"
         expected[24] = Float32[5 0 0 0; 0 0 0 -5]; expected[28] = Int16(5)
         @test read(plc, names) == expected
 
-        # Zykluszeit: Median über 50 Zyklen (nach dem Aufwärmen)
+        # Cycle time: median over 50 cycles (after warm-up)
         for _ in 1:5
             read(plc, names)
         end
@@ -368,17 +369,17 @@ end
         times = [(@elapsed read(plc, names)) for _ in 1:50]
         @test server.request_count - n0 == 50
         med = median(times)
-        @info "Sammel-Lesen 30 Variablen gegen Mockserver" median_ms = round(1000med; digits = 3) max_ms = round(1000maximum(times); digits = 3)
+        @info "Bulk read of 30 variables against the mock server" median_ms = round(1000med; digits = 3) max_ms = round(1000maximum(times); digits = 3)
         @test med < 0.05
 
-        # dasselbe über SymbolGroup (benannt)
+        # The same via SymbolGroup (named)
         spec = NamedTuple{Tuple(Symbol.(replace.(names, "GVL." => "")))}(Tuple(names))
         n0 = server.request_count
         g = SymbolGroup(plc, spec)
-        @test server.request_count == n0                   # alles im Cache
+        @test server.request_count == n0                   # everything in the cache
         nt = read(g)
         @test nt isa NamedTuple && collect(values(nt)) == expected
-        @test nt.nDint === Int32(5) && nt.sShort == "Größe: 5 €"
+        @test nt.nDint === Int32(5) && nt.sShort == "Crème: 5 €"
         for k in 6:8
             MockServer.set_value!(server, "GVL.tTime", Millisecond(k))
             n0 = server.request_count
@@ -390,28 +391,28 @@ end
             read(g)
         end
         gtimes = [(@elapsed read(g)) for _ in 1:50]
-        @info "SymbolGroup 30 Variablen gegen Mockserver" median_ms = round(1000median(gtimes); digits = 3)
+        @info "SymbolGroup of 30 variables against the mock server" median_ms = round(1000median(gtimes); digits = 3)
         @test median(gtimes) < 0.05
         vals = Vector{Any}(undef, 30)
         @test read!(SymbolGroup(plc, names), vals) === vals && vals == expected
 
-        # neues SPS-Programm: SymbolGroup baut transparent neu auf
+        # New PLC program: SymbolGroup rebuilds transparently
         MockServer.bump_symbol_version!(server)
         n0 = server.request_count
         @test collect(values(read(g))) == expected
-        @test server.request_count - n0 == 3               # 0x711, Auflösen, Lesen
+        @test server.request_count - n0 == 3               # 0x711, resolve, read
         n0 = server.request_count
         @test collect(values(read(g))) == expected
         @test server.request_count - n0 == 1
 
-        # Versionswechsel über einen anderen Weg erkannt: Gruppe löst nur aus dem Cache neu auf
+        # Version change detected via another path: the group re-resolves from the cache only
         MockServer.bump_symbol_version!(server)
-        @test read(plc, "GVL.nDint") === Int32(5)          # verwirft den Cache (symgen steigt)
+        @test read(plc, "GVL.nDint") === Int32(5)          # discards the cache (symgen increases)
         n0 = server.request_count
         @test collect(values(read(g))) == expected
-        @test server.request_count - n0 == 3               # Lesen (29× 0x711), Auflösen, Lesen
+        @test server.request_count - n0 == 3               # read (29× 0x711), resolve, read
 
-        # gleichzeitige Sammel-Lesezugriffe aus mehreren Tasks
+        # Concurrent bulk reads from several tasks
         n0 = server.request_count
         tasks = [Threads.@spawn begin
                      ok = true
@@ -430,7 +431,7 @@ end
     @test MockServer.handle_count(server) == 0
 end
 
-@testitem "SymbolGroup: Fehlerfälle, show, leere Gruppe" tags = [:integration] setup = [MockSetup] begin
+@testitem "SymbolGroup: error cases, show, empty group" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: ADSBulkError
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -443,10 +444,10 @@ end
         r = read(g)
         @test r.a === Int16(1) && r.x isa ADSError
         @test length(g) == 2
-        @test occursin("SymbolGroup(2 Symbole", sprint(show, g))
+        @test occursin("SymbolGroup(2 symbols", sprint(show, g))
         @test read(SymbolGroup(plc, String[])) == Any[]
         @test_throws ArgumentError read!(SymbolGroup(plc, ["MAIN.a"]), Vector{Any}(undef, 2))
-        @test_throws ArgumentError SymbolGroup(plc, ["MAIN.a"]; onerror = :egal)
+        @test_throws ArgumentError SymbolGroup(plc, ["MAIN.a"]; onerror = :whatever)
         close(plc)
         e = try read(SymbolGroup(plc, ["MAIN.a"])) catch ex ex end
         @test e isa ADSError && BeckhoffADS.isdisconnected(e)
@@ -456,13 +457,13 @@ end
     end
 end
 
-@testitem "Sammel: Dekodierfehler eines Eintrags bricht den Zugriff nicht ab" tags = [:integration] setup = [MockSetup] begin
+@testitem "Bulk: a decoding error in one entry does not abort the access" tags = [:integration] setup = [MockSetup] begin
     using Dates
     using BeckhoffADS: ADSBulkError
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.a", "INT", 1)
-    # TOD mit 25 h (außerhalb eines Tages), INT mit gemeldeten 4 Byte (Typ passt nicht)
+    # TOD with 25 h (outside one day), INT with a reported 4 bytes (type does not match)
     MockServer.add_symbol!(server, "MAIN.tod", "TOD", 4; value = reinterpret(UInt8, [htol(UInt32(90_000_000))]))
     MockServer.add_symbol!(server, "MAIN.bad", "INT", 4)
     MockServer.add_typed_symbol!(server, "MAIN.c", "LREAL", 2.5)
@@ -479,13 +480,13 @@ end
         @test v[1] === Int16(1) && v[4] === 2.5
         @test v[2] isa ADSError && v[3] isa ADSError
         @test isopen(plc)
-        # SymbolGroup: jeder Zyklus liefert die übrigen Werte
+        # SymbolGroup: every cycle returns the remaining values
         g = SymbolGroup(plc, ["MAIN.a", "MAIN.tod", "MAIN.c"]; onerror = :return)
         r = read(g)
         @test r[1] === Int16(1) && r[2] isa ADSError && r[2].code == 0x706 && r[3] === 2.5
         MockServer.set_symbol_value!(server, "MAIN.tod", reinterpret(UInt8, [htol(UInt32(3_600_000))]))
         @test read(g)[2] == Time(1)
-        # Einzelzugriff meldet den Dekodierfehler weiterhin als ArgumentError
+        # Single access reports the decoding error as an ArgumentError
         MockServer.set_symbol_value!(server, "MAIN.tod", reinterpret(UInt8, [htol(UInt32(90_000_000))]))
         @test_throws ArgumentError read(plc, "MAIN.tod")
     finally

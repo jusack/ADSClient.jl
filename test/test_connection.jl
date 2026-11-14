@@ -1,4 +1,4 @@
-@testitem "Verbindung: do-Block, Zustand, Geräteinfo, timeout!" tags = [:integration] setup = [MockSetup] begin
+@testitem "Connection: do block, state, device info, timeout!" tags = [:integration] setup = [MockSetup] begin
     using Dates
     using BeckhoffADS: DeviceInfo, timeout, timeout!
     MockServer = MockSetup.MockServer
@@ -22,9 +22,9 @@
             @test timeout(plc) == Millisecond(250)
             @test_throws ArgumentError timeout!(plc, 0)
             @test occursin("ADSConnection(5.1.2.3.1.1:851, open)", sprint(show, plc))
-            :fertig
+            :done
         end
-        @test r === :fertig
+        @test r === :done
         @test !isopen(saved)
         @test occursin("closed", sprint(show, saved))
         close(saved)               # idempotent
@@ -35,7 +35,7 @@
         end
         @test e isa ADSError && BeckhoffADS.isdisconnected(e)
 
-        # do-Block schließt auch bei Ausnahme
+        # The do block also closes on an exception
         local inner
         @test_throws ErrorException ADSConnection(server.netid; host = "127.0.0.1",
                                                   tcp_port = server.tcp_port) do plc
@@ -44,7 +44,7 @@
         end
         @test !isopen(inner)
 
-        # Timeout über die Verbindung
+        # Timeout via the connection
         plc = MockSetup.connect(server; timeout = Millisecond(200))
         server.drop_responses = true
         e = try
@@ -63,7 +63,7 @@
     end
 end
 
-@testitem "Verbindung: Rohzugriff Grundtypen über %M" tags = [:integration] setup = [MockSetup] begin
+@testitem "Connection: raw access to primitive types via %M" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: readwrite
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -78,11 +78,11 @@ end
             @test read(plc, 0x4020, off, T) === x
             off += 8
         end
-        # Little-Endian im Speicher des Geräts
+        # Little-endian in the device's memory
         write(plc, 0x4020, 200, 0x11223344)
         @test read(plc, 0x4020, 200, 4) == [0x44, 0x33, 0x22, 0x11]
         @test MockServer.received_frames(server)[end-1][end-3:end] == [0x44, 0x33, 0x22, 0x11]
-        # Vektoren, read!
+        # Vectors, read!
         write(plc, 0x4020, 300, UInt8[1, 2, 3, 4, 5])
         @test read(plc, 0x4020, 300, 5) == UInt8[1, 2, 3, 4, 5]
         buf = zeros(UInt8, 3)
@@ -97,7 +97,7 @@ end
     end
 end
 
-@testitem "Verbindung: Fehlercodes" tags = [:integration] setup = [MockSetup] begin
+@testitem "Connection: error codes" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     try
@@ -121,12 +121,12 @@ end
         @test code(() -> write(plc, 0x9999, 0, UInt8[1])).code == 0x702
         close(plc)
 
-        # falscher Zielport -> 0x6, falsche NetId -> 0x7 (AMS-Kopf)
+        # Wrong target port -> 0x6, wrong NetId -> 0x7 (AMS header)
         ADSConnection(server.netid, 852; host = "127.0.0.1", tcp_port = server.tcp_port) do plc
             e = code(() -> state(plc))
             @test e.code == 0x6
-            @test occursin("Hinweis", sprint(showerror, e))
-            @test isopen(plc)       # AMS-Fehler beenden die Verbindung nicht
+            @test occursin("Hint", sprint(showerror, e))
+            @test isopen(plc)       # AMS errors do not end the connection
         end
         ADSConnection("1.1.1.1.1.1", 851; host = "127.0.0.1", tcp_port = server.tcp_port) do plc
             @test code(() -> deviceinfo(plc)).code == 0x7
@@ -136,13 +136,13 @@ end
     end
 end
 
-@testitem "Verbindung: Handle-Dienste roh" tags = [:integration] setup = [MockSetup] begin
+@testitem "Connection: raw handle services" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: readwrite, ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND,
                        ADSIGRP_SYM_RELEASEHND, isnotfound
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_symbol!(server, "MAIN.nCount", "INT", 2; value = UInt8[0x2a, 0x00])
-    MockServer.add_symbol!(server, "GVL.rSoll", "LREAL", 8)
+    MockServer.add_symbol!(server, "GVL.rSetpoint", "LREAL", 8)
     plc = MockSetup.connect(server)
     try
         hb = readwrite(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4, Vector{UInt8}(codeunits("MAIN.nCount")))
@@ -152,20 +152,20 @@ end
         write(plc, ADSIGRP_SYM_VALBYHND, h, Int16(-7))
         @test read(plc, ADSIGRP_SYM_VALBYHND, h, Int16) === Int16(-7)
         @test MockServer.symbol_value(server, "main.ncount") == [0xf9, 0xff]
-        # Groß-/Kleinschreibung egal, abschließendes Nullbyte erlaubt
+        # Case-insensitive, trailing null byte allowed
         h2 = BeckhoffADS.decode(UInt32, readwrite(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4,
-                                                  vcat(codeunits("gvl.RSOLL"), 0x00)))
+                                                  vcat(codeunits("gvl.RSETPOINT"), 0x00)))
         @test h2 != h
         write(plc, ADSIGRP_SYM_VALBYHND, h2, 1.5)
         @test read(plc, ADSIGRP_SYM_VALBYHND, h2, Float64) === 1.5
         @test MockServer.handle_count(server) == 2
-        # zu groß -> 0x705
+        # Too large -> 0x705
         e = try read(plc, ADSIGRP_SYM_VALBYHND, h, Int32) catch ex ex end
         @test e isa ADSError && e.code == 0x705
-        # unbekannter Name -> 0x710
-        e = try readwrite(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4, Vector{UInt8}(codeunits("MAIN.gibtsnicht"))) catch ex ex end
+        # Unknown name -> 0x710
+        e = try readwrite(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4, Vector{UInt8}(codeunits("MAIN.missing"))) catch ex ex end
         @test e isa ADSError && e.code == 0x710 && isnotfound(e)
-        # freigeben, danach ungültig
+        # Release, invalid afterwards
         write(plc, ADSIGRP_SYM_RELEASEHND, 0, h)
         @test MockServer.handle_count(server) == 1
         e = try read(plc, ADSIGRP_SYM_VALBYHND, h, Int16) catch ex ex end
@@ -180,11 +180,11 @@ end
     end
 end
 
-@testitem "Verbindung: eigener Transport, Längenprüfung" tags = [:unit] begin
+@testitem "Connection: custom transport, length check" tags = [:unit] begin
     using BeckhoffADS: AbstractTransport, readwrite, encode_read_response, local_address
     import BeckhoffADS: request
 
-    # Transport, der feste Antworten liefert (prüft die abstrakte Schnittstelle).
+    # Transport that returns fixed responses (exercises the abstract interface).
     mutable struct FakeTransport <: AbstractTransport
         reply::Vector{UInt8}
         open::Bool
@@ -201,16 +201,16 @@ end
     @test ft.last[1] == AmsAddr("1.2.3.4.1.1", 851)
     @test ft.last[2] == 2
     @test ft.last[4] == 0.5
-    # weniger oder mehr Bytes als angefordert -> 0x705
+    # Fewer or more bytes than requested -> 0x705
     e = try read(plc, 0x4020, 0, 4) catch ex ex end
     @test e isa ADSError && e.code == 0x705
     e = try read(plc, 0x4020, 0, UInt16) catch ex ex end
     @test e isa ADSError && e.code == 0x705
-    # readwrite darf kürzer sein, aber nicht länger
+    # readwrite may return fewer bytes, but not more
     @test readwrite(plc, 0xF003, 0, 8, UInt8[]) == UInt8[1, 2, 3]
     e = try readwrite(plc, 0xF003, 0, 2, UInt8[]) catch ex ex end
     @test e isa ADSError && e.code == 0x705
-    # Ergebnis ≠ 0 läuft durch check
+    # Result ≠ 0 goes through check
     ft.reply = UInt8[0x02, 0x07, 0x00, 0x00]
     e = try read(plc, 0x4020, 0x10, 1) catch ex ex end
     @test e == ADSError(0x702, "read 0x4020:0x10")

@@ -1,20 +1,20 @@
-# Die Bytefolgen in diesen Tests sind von Hand aus dem Layout hergeleitet
-# (Little-Endian, AMS/TCP-Kopf 6 Byte, AMS-Kopf 32 Byte) und nicht mit dem Encoder erzeugt.
+# The byte sequences in these tests are derived by hand from the layout
+# (little-endian, AMS/TCP header 6 bytes, AMS header 32 bytes), not produced by the encoder.
 
-@testitem "Rahmen: feste Bytefolge" tags = [:unit] begin
+@testitem "Frame: fixed byte sequence" tags = [:unit] begin
     using BeckhoffADS: encode_frame, decode_frame, decode_tcp_header, decode_ams_header,
                        decode_ams_packet, encode_ams_header, AmsHeader, AMS_HEADER_SIZE,
                        AMS_TCP_HEADER_SIZE, CMD_READ, AMS_REQUEST
 
-    # Read-Anfrage von 10.0.0.5.1.1:32905 an 192.168.0.2.1.1:851, Invoke-Id 0x01020304,
-    # Group 0xF005, Offset 0x12345678, Länge 4.
+    # Read request from 10.0.0.5.1.1:32905 to 192.168.0.2.1.1:851, invoke id 0x01020304,
+    # group 0xF005, offset 0x12345678, length 4.
     frame = hex2bytes(
-        "0000" * "2c000000" *                       # AMS/TCP: reserviert, Länge 44
-        "c0a800020101" * "5303" *                   # Ziel-NetId, Port 851
-        "0a0000050101" * "8980" *                   # Quell-NetId, Port 0x8089
-        "0200" * "0400" *                           # Kommando 2, Flags 0x0004
-        "0c000000" * "00000000" * "04030201" *      # Länge 12, Fehler 0, Invoke-Id
-        "05f00000" * "78563412" * "04000000")       # Group, Offset, Länge
+        "0000" * "2c000000" *                       # AMS/TCP: reserved, length 44
+        "c0a800020101" * "5303" *                   # target NetId, port 851
+        "0a0000050101" * "8980" *                   # source NetId, port 0x8089
+        "0200" * "0400" *                           # command 2, flags 0x0004
+        "0c000000" * "00000000" * "04030201" *      # length 12, error 0, invoke id
+        "05f00000" * "78563412" * "04000000")       # group, offset, length
     target = AmsAddr("192.168.0.2.1.1", 851)
     source = AmsAddr("10.0.0.5.1.1", 0x8089)
     payload = hex2bytes("05f00000" * "78563412" * "04000000")
@@ -33,14 +33,14 @@
     @test h2 == h
     @test decode_ams_packet(frame[7:end]) == (h, payload)
     @test encode_ams_header(h) == frame[7:38]
-    # Nur der Kopf, ohne Längenprüfung:
+    # Header only, without length check:
     @test decode_ams_header(frame[7:38]; check_length = false) == h
 
-    # Form mit AmsHeader: Länge wird aus der Nutzlast gesetzt, h.length ignoriert.
+    # Form with AmsHeader: the length is taken from the payload, h.length is ignored.
     hx = AmsHeader(target, source, 0x0002, 0x0004, 999, 0, 0x01020304)
     @test encode_frame(hx, payload) == frame
 
-    # Antwort mit Fehlercode im AMS-Kopf.
+    # Response with an error code in the AMS header.
     resp = encode_frame(source, target, CMD_READ, 0x0005, 7, UInt8[]; errorcode = 0x745)
     @test resp == hex2bytes("0000" * "20000000" * "0a0000050101" * "8980" *
                             "c0a800020101" * "5303" * "0200" * "0500" *
@@ -51,36 +51,36 @@
     @test isempty(pr)
 end
 
-@testitem "Rahmen: Negativtests" tags = [:unit] begin
+@testitem "Frame: negative tests" tags = [:unit] begin
     using BeckhoffADS: decode_tcp_header, decode_ams_header, decode_frame, ProtocolError,
                        MAX_FRAME_SIZE, encode_frame
 
     @test MAX_FRAME_SIZE == 16 * 1024 * 1024
     @test_throws ProtocolError decode_tcp_header(UInt8[])
     @test_throws ProtocolError decode_tcp_header(hex2bytes("0000"))
-    @test_throws ProtocolError decode_tcp_header(hex2bytes("00002c0000"))       # 5 Byte
-    @test_throws ProtocolError decode_tcp_header(hex2bytes("01002c000000"))     # reserviert ≠ 0
-    @test_throws ProtocolError decode_tcp_header(hex2bytes("00102c000000"))     # reserviert ≠ 0
-    @test_throws ProtocolError decode_tcp_header(hex2bytes("0000ffffffff"))     # riesig
+    @test_throws ProtocolError decode_tcp_header(hex2bytes("00002c0000"))       # 5 bytes
+    @test_throws ProtocolError decode_tcp_header(hex2bytes("01002c000000"))     # reserved ≠ 0
+    @test_throws ProtocolError decode_tcp_header(hex2bytes("00102c000000"))     # reserved ≠ 0
+    @test_throws ProtocolError decode_tcp_header(hex2bytes("0000ffffffff"))     # huge
     @test_throws ProtocolError decode_tcp_header(hex2bytes("000001000001"))     # 16 MiB + 1
-    @test decode_tcp_header(hex2bytes("000000000001")) == MAX_FRAME_SIZE        # genau 16 MiB
+    @test decode_tcp_header(hex2bytes("000000000001")) == MAX_FRAME_SIZE        # exactly 16 MiB
     @test_throws ProtocolError decode_tcp_header(hex2bytes("00001f000000"))     # < 32
     @test_throws ProtocolError decode_tcp_header(hex2bytes("00002c000000"); max_frame_size = 40)
 
     good = hex2bytes("0000" * "2c000000" * "c0a800020101" * "5303" * "0a0000050101" *
                      "8980" * "0200" * "0400" * "0c000000" * "00000000" * "04030201" *
                      "05f00000" * "78563412" * "04000000")
-    @test_throws ProtocolError decode_ams_header(good[7:37])            # 31 Byte
-    @test_throws ProtocolError decode_ams_header(good[7:end-1])         # Nutzlast zu kurz
-    @test_throws ProtocolError decode_ams_header(vcat(good[7:end], 0x00))  # zu lang
-    @test_throws ProtocolError decode_frame(good[1:end-1])              # TCP-Länge passt nicht
+    @test_throws ProtocolError decode_ams_header(good[7:37])            # 31 bytes
+    @test_throws ProtocolError decode_ams_header(good[7:end-1])         # payload too short
+    @test_throws ProtocolError decode_ams_header(vcat(good[7:end], 0x00))  # too long
+    @test_throws ProtocolError decode_frame(good[1:end-1])              # TCP length does not match
     @test_throws ProtocolError decode_frame(vcat(good, 0x00))
 
-    # AMS-Länge widerspricht der TCP-Länge (AMS sagt 13, vorhanden sind 12).
+    # AMS length contradicts the TCP length (AMS says 13, 12 are present).
     bad = copy(good)
     bad[6+21] = 0x0d
     @test_throws ProtocolError decode_frame(bad)
-    # AMS-Länge riesig.
+    # Huge AMS length.
     bad2 = copy(good)
     bad2[6+21:6+24] .= 0xff
     @test_throws ProtocolError decode_frame(bad2)
@@ -99,7 +99,7 @@ end
     @test decode_read_device_info_request(UInt8[]) === nothing
     @test_throws ProtocolError decode_read_device_info_request(UInt8[0x00])
 
-    # Ergebnis 0, Version 3.1, Build 4024 (0x0FB8), Name "Plc30 App".
+    # Result 0, version 3.1, build 4024 (0x0FB8), name "Plc30 App".
     bytes = hex2bytes("00000000" * "03" * "01" * "b80f" *
                       "506c63333020417070" * "00000000000000")
     @test length(bytes) == 24
@@ -107,13 +107,13 @@ end
     @test encode_read_device_info_response(0, info) == bytes
     @test decode_read_device_info_response(bytes) == (0x00000000, info)
 
-    # Name mit vollen 16 Zeichen ohne Nullbyte.
+    # Name with the full 16 characters and no null byte.
     full = DeviceInfo("ABCDEFGHIJKLMNOP", v"1.2.3")
     enc = encode_read_device_info_response(0, full)
     @test enc[9:24] == codeunits("ABCDEFGHIJKLMNOP")
     @test decode_read_device_info_response(enc) == (0x00000000, full)
-    # Latin-1
-    lat = DeviceInfo("Gerät", v"1.0.0")
+    # Latin-1 name with a non-ASCII character.
+    lat = DeviceInfo("Café", v"1.0.0")
     @test decode_read_device_info_response(encode_read_device_info_response(0, lat))[2] == lat
 
     @test_throws ArgumentError encode_read_device_info_response(0, DeviceInfo("A"^17, v"1.0.0"))
@@ -121,7 +121,7 @@ end
     @test_throws ArgumentError encode_read_device_info_response(0, DeviceInfo("x", v"256.0.0"))
     @test_throws ArgumentError encode_read_device_info_response(0, DeviceInfo("x", v"1.0.65536"))
 
-    # Kurze Fehlerantwort, zu kurze Antworten.
+    # Short error response, responses that are too short.
     @test decode_read_device_info_response(hex2bytes("01070000")) == (0x00000701, nothing)
     @test_throws ProtocolError decode_read_device_info_response(hex2bytes("00000000"))
     @test_throws ProtocolError decode_read_device_info_response(bytes[1:23])
@@ -144,20 +144,20 @@ end
     @test encode_read_response(0, UInt8[1, 2, 3, 4]) == resp
     @test decode_read_response(resp) == (0x00000000, UInt8[1, 2, 3, 4])
     @test decode_read_response(hex2bytes("00000000" * "00000000")) == (0x00000000, UInt8[])
-    # Fehler mit vollem Layout
+    # Error with the full layout
     @test decode_read_response(hex2bytes("05070000" * "00000000")) == (0x00000705, UInt8[])
-    # Kurze Fehlerantwort: nur Ergebnis.
+    # Short error response: result only.
     @test decode_read_response(hex2bytes("10070000")) == (0x00000710, UInt8[])
-    # Ergebnis 0 ohne Länge ist kaputt.
+    # Result 0 without a length is invalid.
     @test_throws ProtocolError decode_read_response(hex2bytes("00000000"))
     @test_throws ProtocolError decode_read_response(UInt8[])
     @test_throws ProtocolError decode_read_response(hex2bytes("000000"))
-    # Längenfeld größer als die Daten / riesig.
+    # Length field larger than the data / huge.
     @test_throws ProtocolError decode_read_response(hex2bytes("00000000" * "05000000" * "01020304"))
     @test_throws ProtocolError decode_read_response(hex2bytes("00000000" * "ffffffff" * "01"))
-    # Überzählige Bytes am Ende werden bei Antworten ignoriert.
+    # Surplus bytes at the end of a response are ignored.
     @test decode_read_response(vcat(resp, 0xee)) == (0x00000000, UInt8[1, 2, 3, 4])
-    # Views funktionieren.
+    # Views work.
     @test decode_read_response(view(vcat(0xaa, resp), 2:13)) == (0x00000000, UInt8[1, 2, 3, 4])
 end
 
@@ -170,8 +170,8 @@ end
     @test decode_write_request(req) == (0x00004020, 0x0000000a, UInt8[0xaa, 0xbb])
     @test decode_write_request(hex2bytes("20400000" * "0a000000" * "00000000")) ==
           (0x00004020, 0x0000000a, UInt8[])
-    @test_throws ProtocolError decode_write_request(req[1:end-1])        # Daten zu kurz
-    @test_throws ProtocolError decode_write_request(vcat(req, 0x00))     # Daten zu lang
+    @test_throws ProtocolError decode_write_request(req[1:end-1])        # data too short
+    @test_throws ProtocolError decode_write_request(vcat(req, 0x00))     # data too long
     @test_throws ProtocolError decode_write_request(req[1:11])
     @test_throws ProtocolError decode_write_request(hex2bytes("20400000" * "0a000000" * "ffffffff"))
 
@@ -227,7 +227,7 @@ end
 
     @test ADSTRANS_SERVERCYCLE == 3
     @test ADSTRANS_SERVERONCHA == 4
-    # Group 0xF005, Offset 0x1234, Länge 2, Modus 4, MaxDelay 0, CycleTime 1 000 000.
+    # Group 0xF005, offset 0x1234, length 2, mode 4, MaxDelay 0, CycleTime 1 000 000.
     req = hex2bytes("05f00000" * "34120000" * "02000000" * "04000000" * "00000000" *
                     "40420f00" * "00"^16)
     @test length(req) == 40
@@ -267,7 +267,7 @@ end
                        encode_readwrite_response, decode_readwrite_response, ProtocolError,
                        ADSIGRP_SYM_HNDBYNAME
 
-    # Handle für "MAIN.x" holen: Group 0xF003, Offset 0, Leselänge 4, Name mit Nullbyte.
+    # Get a handle for "MAIN.x": group 0xF003, offset 0, read length 4, name with null byte.
     name = UInt8[codeunits("MAIN.x")..., 0x00]
     req = hex2bytes("03f00000" * "00000000" * "04000000" * "07000000" * "4d41494e2e7800")
     @test encode_readwrite_request(ADSIGRP_SYM_HNDBYNAME, 0, 4, name) == req
@@ -286,13 +286,13 @@ end
     @test_throws ProtocolError decode_readwrite_response(hex2bytes("00000000"))
 end
 
-@testitem "Notification-Datenstrom" tags = [:unit] begin
+@testitem "Notification data stream" tags = [:unit] begin
     using BeckhoffADS: encode_notification_stream, decode_notification_stream, ProtocolError,
                        filetime_to_datetime
     using Dates
 
-    # Ein Zeitstempel (1970-01-01 = 0x019DB1DED53E8000), zwei Samples:
-    # Handle 1 mit 0x01 0x02, Handle 2 mit 0xFF. Länge des Rests: 35 = 0x23.
+    # One timestamp (1970-01-01 = 0x019DB1DED53E8000), two samples:
+    # handle 1 with 0x01 0x02, handle 2 with 0xFF. Length of the rest: 35 = 0x23.
     bytes = hex2bytes("23000000" * "01000000" *
                       "00803ed5deb19d01" * "02000000" *
                       "01000000" * "02000000" * "0102" *
@@ -306,40 +306,40 @@ end
     @test filetime_to_datetime(dec[1].timestamp) == DateTime(1970, 1, 1)
     @test dec[1].samples == [(handle = 0x00000001, data = UInt8[1, 2]),
                              (handle = 0x00000002, data = UInt8[0xff])]
-    ts, samples = dec[1]          # Zerlegen wie ein Tupel
+    ts, samples = dec[1]          # destructures like a tuple
     @test ts == 0x019DB1DED53E8000
     @test samples[2].data == UInt8[0xff]
 
-    # Leerer Strom
+    # Empty stream
     empty = hex2bytes("04000000" * "00000000")
     @test encode_notification_stream([]) == empty
     @test decode_notification_stream(empty) == []
 
-    # Roundtrip mit mehreren Zeitstempeln und leeren Daten
+    # Round trip with several timestamps and empty data
     many = [(UInt64(i), [(UInt32(j), rand(UInt8, j)) for j in 0:i]) for i in 0:5]
     back = decode_notification_stream(encode_notification_stream(many))
     @test [(s.timestamp, [(x.handle, x.data) for x in s.samples]) for s in back] == many
 
-    # Negativtests
+    # Negative tests
     @test_throws ProtocolError decode_notification_stream(UInt8[])
     @test_throws ProtocolError decode_notification_stream(hex2bytes("040000"))
-    @test_throws ProtocolError decode_notification_stream(bytes[1:end-1])          # Länge passt nicht
-    @test_throws ProtocolError decode_notification_stream(vcat(bytes, 0x00))      # Länge passt nicht
+    @test_throws ProtocolError decode_notification_stream(bytes[1:end-1])          # length does not match
+    @test_throws ProtocolError decode_notification_stream(vcat(bytes, 0x00))      # length does not match
     let b = copy(bytes); b[1] = 0xff; @test_throws ProtocolError decode_notification_stream(b); end
-    # Riesige Anzahl Zeitstempel
+    # Huge number of timestamps
     @test_throws ProtocolError decode_notification_stream(hex2bytes("04000000" * "ffffffff"))
-    # Riesige Anzahl Samples
+    # Huge number of samples
     @test_throws ProtocolError decode_notification_stream(
         hex2bytes("10000000" * "01000000" * "0000000000000000" * "ffffffff"))
-    # Sample-Größe größer als der Rest
+    # Sample size larger than the rest
     @test_throws ProtocolError decode_notification_stream(
         hex2bytes("19000000" * "01000000" * "0000000000000000" * "01000000" *
                   "01000000" * "ffffffff" * "00"))
-    # Zu wenige Zeitstempel geliefert (Anzahl 2, nur einer vorhanden, Länge stimmt)
+    # Too few timestamps delivered (count 2, only one present, length matches)
     @test_throws ProtocolError decode_notification_stream(
         hex2bytes("18000000" * "02000000" * "0000000000000000" * "00000000" *
                   "0000000000000000" ))
-    # Überzählige Bytes nach dem letzten Zeitstempel (Länge stimmt)
+    # Surplus bytes after the last timestamp (length matches)
     @test_throws ProtocolError decode_notification_stream(
         hex2bytes("11000000" * "01000000" * "0000000000000000" * "00000000" * "ee"))
 end
@@ -352,7 +352,7 @@ end
     @test filetime_to_datetime(0x019DB1DED53E8000) == DateTime(1970, 1, 1)
     @test datetime_to_filetime(DateTime(1970, 1, 1)) === 0x019DB1DED53E8000
     @test datetime_to_filetime(DateTime(1601, 1, 1)) === UInt64(0)
-    # 100-ns-Anteile unter 1 ms werden abgeschnitten.
+    # 100 ns fractions below 1 ms are truncated.
     @test filetime_to_datetime(0x019DB1DED53E8000 + 9_999) == DateTime(1970, 1, 1)
     @test filetime_to_datetime(0x019DB1DED53E8000 + 10_000) == DateTime(1970, 1, 1, 0, 0, 0, 1)
     dt = DateTime(2026, 11, 13, 12, 34, 56, 789)
@@ -361,7 +361,7 @@ end
     @test_throws ArgumentError filetime_to_datetime(-1)
 end
 
-@testitem "Konstanten" tags = [:unit] begin
+@testitem "Constants" tags = [:unit] begin
     using BeckhoffADS: ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND, ADSIGRP_SYM_RELEASEHND,
                        ADSIGRP_SYM_VERSION, ADSIGRP_SYM_INFOBYNAMEEX, ADSIGRP_SYM_UPLOAD,
                        ADSIGRP_SYM_UPLOADINFO2, ADSIGRP_SUMUP_READ, ADSIGRP_SUMUP_WRITE,

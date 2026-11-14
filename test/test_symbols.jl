@@ -1,49 +1,50 @@
-# Symbolinformation, Zugriff über Namen, ADSSymbol, Handle-Cache.
+# Symbol information, access by name, ADSSymbol, handle cache.
 
-@testitem "AdsSymbolEntry: feste Bytefolge" tags = [:unit] begin
+@testitem "AdsSymbolEntry: fixed byte sequence" tags = [:unit] begin
     using BeckhoffADS: parse_symbol_entry, encode_symbol_entry, SymbolInfo
 
-    # Von Hand: entryLength 52, Group 0x4040, Offset 0x1000, Größe 2, Datentyp 2,
-    # Flags 0x08, Längen 6/3/6, "MAIN.n\0" "INT\0" "Zähler\0" (Windows-1252), 4 Zusatzbytes.
+    # By hand: entryLength 52, group 0x4040, offset 0x1000, size 2, data type 2,
+    # flags 0x08, lengths 6/3/6, "MAIN.n\0" "INT\0" "Café 1\0", 4 extra bytes. The comment
+    # contains a non-ASCII character in Windows-1252 (é = 0xE9).
     bytes = UInt8[0x34, 0, 0, 0, 0x40, 0x40, 0, 0, 0x00, 0x10, 0, 0, 0x02, 0, 0, 0,
                   0x02, 0, 0, 0, 0x08, 0, 0, 0, 0x06, 0x00, 0x03, 0x00, 0x06, 0x00,
                   0x4d, 0x41, 0x49, 0x4e, 0x2e, 0x6e, 0x00,
                   0x49, 0x4e, 0x54, 0x00,
-                  0x5a, 0xe4, 0x68, 0x6c, 0x65, 0x72, 0x00,
+                  0x43, 0x61, 0x66, 0xe9, 0x20, 0x31, 0x00,
                   0xde, 0xad, 0xbe, 0xef]
     @test length(bytes) == 52
     si = parse_symbol_entry(bytes)
-    @test si == SymbolInfo("MAIN.n", "INT", 2, 0x4040, 0x1000, 2, 8, "Zähler")
-    @test parse_symbol_entry(vcat(bytes, 0x01, 0x02)) == si      # Bytes nach entryLength
+    @test si == SymbolInfo("MAIN.n", "INT", 2, 0x4040, 0x1000, 2, 8, "Café 1")
+    @test parse_symbol_entry(vcat(bytes, 0x01, 0x02)) == si      # bytes after entryLength
     @test occursin("MAIN.n", sprint(show, si)) && occursin("0x4040:0x1000", sprint(show, si))
-    # Kommentar als UTF-8
+    # Comment as UTF-8 (é = 0xC3 0xA9)
     u = copy(bytes)
-    u = vcat(u[1:41], [0x5a, 0xc3, 0xa4, 0x68, 0x6c, 0x72, 0x00], u[49:end])  # "Zählr"
-    @test parse_symbol_entry(u).comment == "Zählr"
-    # Gegenstück für den Mockserver
-    e = encode_symbol_entry(SymbolInfo("MAIN.n", "INT", 2, 0x4040, 0x1000, 2, 8, "Zahler");
+    u = vcat(u[1:41], [0x43, 0x61, 0x66, 0xc3, 0xa9, 0x21, 0x00], u[49:end])  # "Café!"
+    @test parse_symbol_entry(u).comment == "Café!"
+    # Counterpart for the mock server
+    e = encode_symbol_entry(SymbolInfo("MAIN.n", "INT", 2, 0x4040, 0x1000, 2, 8, "Cafe 1");
                             extra = [0xde, 0xad, 0xbe, 0xef])
-    @test e == vcat(bytes[1:41], codeunits("Zahler"), 0x00, bytes[49:end])
+    @test e == vcat(bytes[1:41], codeunits("Cafe 1"), 0x00, bytes[49:end])
 end
 
-@testitem "AdsSymbolEntry: kaputte Längen" tags = [:unit] begin
+@testitem "AdsSymbolEntry: broken lengths" tags = [:unit] begin
     using BeckhoffADS: parse_symbol_entry, encode_symbol_entry, SymbolInfo, ProtocolError
 
     good = encode_symbol_entry(SymbolInfo("MAIN.n", "INT", 2, 0x4040, 0, 2, 0, ""))
     @test length(good) == 30 + 7 + 4 + 1
     setlen(b, n) = (c = copy(b); c[1:4] = reinterpret(UInt8, [htol(UInt32(n))]); c)
-    @test_throws ProtocolError parse_symbol_entry(good[1:20])           # Kopf unvollständig
-    @test_throws ProtocolError parse_symbol_entry(good[1:end-1])        # entryLength > Daten
-    @test_throws ProtocolError parse_symbol_entry(setlen(good, 41))     # zu klein für Texte
+    @test_throws ProtocolError parse_symbol_entry(good[1:20])           # header incomplete
+    @test_throws ProtocolError parse_symbol_entry(good[1:end-1])        # entryLength > data
+    @test_throws ProtocolError parse_symbol_entry(setlen(good, 41))     # too small for the texts
     @test_throws ProtocolError parse_symbol_entry(setlen(good, 0xffffffff))
     big = copy(good); big[25:26] = [0xff, 0xff]                        # nameLength 65535
     @test_throws ProtocolError parse_symbol_entry(big)
-    nonull = copy(good); nonull[37] = 0x41                             # Name ohne Null
+    nonull = copy(good); nonull[37] = 0x41                             # name without null
     @test_throws ProtocolError parse_symbol_entry(nonull)
     @test_throws ProtocolError parse_symbol_entry(UInt8[])
 end
 
-@testitem "Symbole: Lesen/Schreiben über Namen, von Hand hergeleitete Bytes" tags = [:integration] setup = [MockSetup] begin
+@testitem "Symbols: read/write by name, hand-derived bytes" tags = [:integration] setup = [MockSetup] begin
     using Dates
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -96,7 +97,7 @@ end
             @test typeof(v) === typeof(val)
             @test read(plc, name, typeof(val)) == val
         end
-        # Schreiben und rohe Bytes im Server prüfen
+        # Write and check the raw bytes in the server
         sv = n -> MockServer.symbol_value(server, n)
         write(plc, "MAIN.nInt", 5);                 @test sv("MAIN.nInt") == [0x05, 0x00]
         write(plc, "MAIN.nDint", -2);               @test sv("MAIN.nDint") == [0xfe, 0xff, 0xff, 0xff]
@@ -111,7 +112,7 @@ end
         write(plc, "MAIN.aReal2", Float32[0 0; 0 1])
         @test sv("MAIN.aReal2")[13:16] == [0, 0, 0x80, 0x3f]
         write(plc, "MAIN.stMotor", UInt8[9, 8, 7]); @test sv("MAIN.stMotor") == [9, 8, 7]
-        # Symbolinformation über 0xF009 und Lesen über deren Group/Offset
+        # Symbol information via 0xF009 and reading via its group/offset
         si = symbolinfo(plc, "main.ninT")
         @test si.name == "MAIN.nInt" && si.typename == "INT" && si.size == 2
         @test read(plc, si.group, si.offset, Int16) === Int16(5)
@@ -121,7 +122,7 @@ end
     end
 end
 
-@testitem "Symbole: typisiert/untypisiert, Konvertierung, Bereichsfehler" tags = [:integration] setup = [MockSetup] begin
+@testitem "Symbols: typed/untyped, conversion, range errors" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.nInt", "INT", 42)
@@ -135,9 +136,9 @@ end
         @test (@inferred read(plc, "MAIN.nInt", Int16)) === Int16(42)
         @test (@inferred read(plc, "MAIN.sText", String)) == "ab"
         @test (@inferred read(plc, "MAIN.aInt", Vector{Int16})) == Int16[1, 2, 3]
-        @test read(plc, "MAIN.nInt", UInt16) === UInt16(42)          # gleiche Größe: umgedeutet
-        @test read(plc, "MAIN.nInt", Vector{UInt8}) == [0x2a, 0x00]   # immer roh möglich
-        @test read(plc, "MAIN.eState") == [0x03, 0x00]                # unbekannter Typ: roh
+        @test read(plc, "MAIN.nInt", UInt16) === UInt16(42)          # same size: reinterpreted
+        @test read(plc, "MAIN.nInt", Vector{UInt8}) == [0x2a, 0x00]   # raw is always possible
+        @test read(plc, "MAIN.eState") == [0x03, 0x00]                # unknown type: raw
         @test read(plc, "MAIN.eState", Int16) === Int16(3)
         @test_throws ArgumentError read(plc, "MAIN.nInt", Int32)
         @test_throws ArgumentError read(plc, "MAIN.sText", Int16)
@@ -157,20 +158,20 @@ end
         @test_throws ArgumentError write(plc, "MAIN.sText", "abcde")
         @test_throws ArgumentError write(plc, "MAIN.sText", "😀")
         @test_throws ArgumentError write(plc, "MAIN.aInt", [1, 2])
-        write(plc, "MAIN.eState", Int16(7))                           # Alias: fester Typ passender Größe
+        write(plc, "MAIN.eState", Int16(7))                           # alias: fixed type of matching size
         @test MockServer.symbol_value(server, "MAIN.eState") == [0x07, 0x00]
         @test_throws ArgumentError write(plc, "MAIN.eState", Int32(7))
-        @test read(plc, "MAIN.nInt") === Int16(3)                     # nichts überschrieben
+        @test read(plc, "MAIN.nInt") === Int16(3)                     # nothing overwritten
     finally
         close(plc)
         close(server)
     end
 end
 
-@testitem "Symbole: ADSSymbol" tags = [:integration] setup = [MockSetup] begin
+@testitem "Symbols: ADSSymbol" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
-    MockServer.add_typed_symbol!(server, "MAIN.nCount", "INT", 42; comment = "Zähler")
+    MockServer.add_typed_symbol!(server, "MAIN.nCount", "INT", 42; comment = "counter (ä)")
     plc = MockSetup.connect(server)
     try
         s = plc["MAIN.nCount"]
@@ -187,8 +188,8 @@ end
         @test_throws ArgumentError symbol(plc, "MAIN.nCount", Float64)
         @test sprint(show, s) == "ADSSymbol{Int16}(\"MAIN.nCount\" @ 5.1.2.3.1.1:851)"
         si = symbolinfo(s)
-        @test si.typename == "INT" && si.comment == "Zähler"
-        e = try plc["MAIN.fehlt"] catch ex ex end
+        @test si.typename == "INT" && si.comment == "counter (ä)"
+        e = try plc["MAIN.missing"] catch ex ex end
         @test e isa ADSError && e.code == 0x710
     finally
         close(plc)
@@ -196,17 +197,17 @@ end
     end
 end
 
-@testitem "Symbole: unbekanntes Symbol" tags = [:integration] setup = [MockSetup] begin
+@testitem "Symbols: unknown symbol" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: isnotfound
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     plc = MockSetup.connect(server)
     try
-        for f in (() -> read(plc, "MAIN.gibtsnicht"), () -> read(plc, "MAIN.gibtsnicht", Int16),
-                  () -> write(plc, "MAIN.gibtsnicht", 1), () -> symbolinfo(plc, "MAIN.gibtsnicht"))
+        for f in (() -> read(plc, "MAIN.missing"), () -> read(plc, "MAIN.missing", Int16),
+                  () -> write(plc, "MAIN.missing", 1), () -> symbolinfo(plc, "MAIN.missing"))
             e = try f() catch ex ex end
             @test e isa ADSError && e.code == 0x710 && isnotfound(e)
-            @test occursin("MAIN.gibtsnicht", e.context)
+            @test occursin("MAIN.missing", e.context)
         end
         @test MockServer.handle_count(server) == 0
         @test isempty(plc.symcache)
@@ -216,7 +217,7 @@ end
     end
 end
 
-@testitem "Symbole: Handle-Cache" tags = [:integration] setup = [MockSetup] begin
+@testitem "Symbols: handle cache" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.nInt", "INT", 1)
@@ -226,27 +227,27 @@ end
     try
         n0 = server.request_count
         @test read(plc, "MAIN.nInt") === Int16(1)
-        @test server.request_count - n0 == 3            # Info, Handle, Wert
+        @test server.request_count - n0 == 3            # info, handle, value
         fr = MockServer.received_frames(server)
         @test group_of(fr[end-2]) == 0xF009 && group_of(fr[end-1]) == 0xF003
         @test group_of(fr[end]) == 0xF005
         n1 = server.request_count
-        @test read(plc, "main.NINT") === Int16(1)        # andere Schreibweise, gleicher Eintrag
+        @test read(plc, "main.NINT") === Int16(1)        # different case, same entry
         write(plc, "MAIN.nInt", 2)
         @test read(plc, "MAIN.nInt", Int16) === Int16(2)
-        @test server.request_count - n1 == 3            # je genau ein Roundtrip
+        @test server.request_count - n1 == 3            # exactly one round trip each
         @test all(f -> group_of(f) == 0xF005, MockServer.received_frames(server)[end-2:end])
         @test MockServer.handle_count(server) == 1
-        # symbolinfo zuerst: nur Info; danach holt read nur noch den Handle
+        # symbolinfo first: info only; read then fetches only the handle
         n2 = server.request_count
         symbolinfo(plc, "MAIN.rReal")
         symbolinfo(plc, "MAIN.rReal")
         @test server.request_count - n2 == 1
         @test read(plc, "MAIN.rReal") === 2.0f0
         @test server.request_count - n2 == 3
-        # viele Tasks holen denselben neuen Handle gleichzeitig: Überzählige werden freigegeben
-        MockServer.add_typed_symbol!(server, "MAIN.nNeu", "DINT", 9)
-        tasks = [Threads.@spawn read(plc, "MAIN.nNeu") for _ in 1:16]
+        # Many tasks fetch the same new handle at the same time: surplus handles are released
+        MockServer.add_typed_symbol!(server, "MAIN.nNew", "DINT", 9)
+        tasks = [Threads.@spawn read(plc, "MAIN.nNew") for _ in 1:16]
         @test all(t -> fetch(t) === Int32(9), tasks)
         @test MockServer.handle_count(server) == 3
         @test count(e -> e.hashandle, values(plc.symcache)) == 3
@@ -256,7 +257,7 @@ end
     end
 end
 
-@testitem "Symbole: Symbolversion geändert, Typ geändert, Handle ungültig" tags = [:integration] setup = [MockSetup] begin
+@testitem "Symbols: symbol version changed, type changed, handle invalid" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: isnotfound
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -266,35 +267,35 @@ end
     try
         @test read(plc, "MAIN.n") === Int16(11)
         @test read(plc, "MAIN.s") == "ab"
-        # neues Programm, gleiche Typen: transparent
+        # New program, same types: transparent
         MockServer.bump_symbol_version!(server)
         n0 = server.request_count
         @test read(plc, "MAIN.n") === Int16(11)
-        @test server.request_count - n0 == 4             # 0x711, Info, Handle, Wert
+        @test server.request_count - n0 == 4             # 0x711, info, handle, value
         @test plc.symgen >= 1
-        # neues Programm mit anderem Typ und anderer Größe
+        # New program with a different type and size
         MockServer.add_typed_symbol!(server, "MAIN.n", "DINT", 123456)
-        MockServer.add_typed_symbol!(server, "MAIN.s", "STRING(20)", "längerer Text")
+        MockServer.add_typed_symbol!(server, "MAIN.s", "STRING(20)", "longer text ä€")
         MockServer.bump_symbol_version!(server)
         @test read(plc, "MAIN.n") === Int32(123456)
-        @test read(plc, "MAIN.s", String) == "längerer Text"
+        @test read(plc, "MAIN.s", String) == "longer text ä€"
         @test symbolinfo(plc, "MAIN.n").typename == "DINT"
         @test_throws ArgumentError read(plc, "MAIN.n", Int16)
-        # Schreiben nach Versionswechsel
+        # Write after a version change
         MockServer.bump_symbol_version!(server)
         write(plc, "MAIN.n", -1)
         @test MockServer.symbol_value(server, "MAIN.n") == fill(0xff, 4)
-        # Handle serverseitig weg (0x710): neu holen, einmal wiederholen
+        # Handle gone on the server (0x710): fetch again, repeat once
         h = plc.symcache["main.n"].handle
         write(plc, 0xF006, 0, h)
         @test read(plc, "MAIN.n") === Int32(-1)
         @test plc.symcache["main.n"].handle != h
-        # Symbol entfernt: nach dem Neuversuch 0x710
+        # Symbol removed: 0x710 after the retry
         MockServer.remove_symbol!(server, "MAIN.n")
         MockServer.bump_symbol_version!(server)
         e = try read(plc, "MAIN.n") catch ex ex end
         @test e isa ADSError && isnotfound(e)
-        @test read(plc, "MAIN.s") == "längerer Text"
+        @test read(plc, "MAIN.s") == "longer text ä€"
         @test MockServer.handle_count(server) == 1
     finally
         close(plc)
@@ -302,7 +303,7 @@ end
     end
 end
 
-@testitem "Symbole: close gibt Handles frei" tags = [:integration] setup = [MockSetup] begin
+@testitem "Symbols: close releases handles" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     for i in 1:5
@@ -312,7 +313,7 @@ end
         plc = MockSetup.connect(server)
         @test read(plc, "GVL.v1") == 1
         @test MockServer.handle_count(server) == 1
-        close(plc)                                       # ein Handle: einzelnes Write
+        close(plc)                                       # one handle: single Write
         @test MockServer.handle_count(server) == 0
         @test isempty(plc.symcache)
         close(plc)                                       # idempotent
@@ -321,11 +322,11 @@ end
         @test read(plc, ["GVL.v$i" for i in 1:5]) == Any[1, 2, 3, 4, 5]
         @test MockServer.handle_count(server) == 5
         n0 = server.request_count
-        close(plc)                                       # mehrere: ein Sum-Write
+        close(plc)                                       # several: one sum Write
         @test server.request_count - n0 == 1
         @test MockServer.handle_count(server) == 0
 
-        # Verbindung schon tot: ohne Netzwerk, ohne Hänger
+        # Connection already dead: no network access, no hang
         plc = MockSetup.connect(server)
         read(plc, "GVL.v1")
         MockServer.disconnect_clients!(server)
@@ -333,7 +334,7 @@ end
         t = @elapsed close(plc)
         @test t < 1.0
 
-        # Server antwortet nicht: kurze Zeitgrenze
+        # Server does not respond: short timeout
         plc = MockSetup.connect(server; timeout = 5)
         read(plc, "GVL.v2")
         server.drop_responses = true
@@ -345,7 +346,7 @@ end
     end
 end
 
-@testitem "Symbole: string_encoding = :utf8" tags = [:integration] setup = [MockSetup] begin
+@testitem "Symbols: string_encoding = :utf8" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_symbol!(server, "MAIN.s", "STRING(6)", 7;
@@ -356,7 +357,7 @@ end
         write(plc, "MAIN.s", "ü")
         @test MockServer.symbol_value(server, "MAIN.s") == [0xc3, 0xbc, 0, 0, 0, 0, 0]
         close(plc)
-        plc = MockSetup.connect(server)                  # Standard Windows-1252
+        plc = MockSetup.connect(server)                  # default Windows-1252
         @test read(plc, "MAIN.s") == "Ã¼"
         close(plc)
         @test_throws ArgumentError MockSetup.connect(server; string_encoding = :latin1)
@@ -365,7 +366,7 @@ end
     end
 end
 
-@testitem "MockServer: INFOBYNAMEEX, Symbolbereich, Symbolversion" tags = [:integration] setup = [MockSetup] begin
+@testitem "MockServer: INFOBYNAMEEX, symbol area, symbol version" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: readwrite, parse_symbol_entry
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -384,11 +385,11 @@ end
         write(plc, si.group, si.offset + 1, 0xab)
         @test MockServer.symbol_value(server, "MAIN.x") == [0x34, 0xab]
         e = try readwrite(plc, 0xF009, 0, 10, Vector{UInt8}(codeunits("MAIN.x"))) catch ex ex end
-        @test e isa ADSError && e.code == 0x705                       # Leselänge zu klein
+        @test e isa ADSError && e.code == 0x705                       # read length too small
         e = try readwrite(plc, 0xF009, 0, 1000, Vector{UInt8}(codeunits("MAIN.y"))) catch ex ex end
         @test e isa ADSError && e.code == 0x710
         @test read(plc, 0xF008, 0, UInt8) == 0x01
-        # Handle wird mit bump_symbol_version! ungültig (0x711), neue funktionieren
+        # bump_symbol_version! invalidates the handle (0x711), new handles work
         h = BeckhoffADS.decode(UInt32, readwrite(plc, 0xF003, 0, 4, Vector{UInt8}(codeunits("MAIN.x"))))
         MockServer.bump_symbol_version!(server)
         @test read(plc, 0xF008, 0, UInt8) == 0x02

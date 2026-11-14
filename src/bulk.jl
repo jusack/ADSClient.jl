@@ -1,40 +1,39 @@
-# Sum-Kommandos: mehrere Zugriffe in einem ReadWrite, roh und über Symbolnamen.
+# Sum commands: several accesses in one ReadWrite, raw and by symbol name.
 #
-# Layouts (IndexOffset = Anzahl N der Unterkommandos) nach den Kommentaren zu
-# ADSIGRP_SUMUP_* in AdsDef.h aus Beckhoff/ADS, © 2015 Beckhoff Automation GmbH & Co. KG,
+# Layouts (IndexOffset = number N of sub-commands) based on the comments on
+# ADSIGRP_SUMUP_* in AdsDef.h from Beckhoff/ADS, © 2015 Beckhoff Automation GmbH & Co. KG,
 # MIT:
-#   0xF080 READ:      W = N×(Group, Offset, Länge)
-#                     R = N×Ergebnis, danach die Daten aller Einträge in angefragter Länge
-#   0xF081 WRITE:     W = N×(Group, Offset, Länge), danach alle Daten
-#                     R = N×Ergebnis
-#   0xF082 READWRITE: W = N×(Group, Offset, Leselänge, Schreiblänge), danach alle Schreibdaten
-#                     R = N×(Ergebnis, Länge), danach die Daten in gelieferter Länge
-# Alle Felder UInt32, Little-Endian. Die Obergrenze von 500 Unterkommandos und die
-# Begrenzung der Antwort durch den Router-Speicher (Standard 2048 kB) sind Angaben aus
-# Beckhoff Infosys.
-# Auf Hardware ungeprüft: ob TwinCAT bei 0xF080 auch für fehlgeschlagene Einträge Daten
-# in voller angefragter Länge liefert (hier verlangt) und ob es bei 0xF082 für
-# fehlgeschlagene Einträge die Länge 0 meldet (hier nur: Länge ≤ Leselänge).
+#   0xF080 READ:      W = N×(group, offset, length)
+#                     R = N×result, followed by the data of all entries in the requested length
+#   0xF081 WRITE:     W = N×(group, offset, length), followed by all data
+#                     R = N×result
+#   0xF082 READWRITE: W = N×(group, offset, read length, write length), followed by all write data
+#                     R = N×(result, length), followed by the data in the returned length
+# All fields UInt32, little-endian. The upper limit of 500 sub-commands and the limit of
+# the response by the router memory (default 2048 kB) are taken from Beckhoff Infosys.
+# Unverified on hardware: whether TwinCAT with 0xF080 also returns data in the full
+# requested length for failed entries (required here) and whether with 0xF082 it reports
+# length 0 for failed entries (here only: length ≤ read length).
 
-"Höchstzahl der Unterkommandos je Sum-Kommando (Angabe aus Beckhoff Infosys)."
+"Maximum number of sub-commands per sum command (value from Beckhoff Infosys)."
 const SUM_MAX_ENTRIES = 500
-"Obergrenze für Anfrage- und Antwortgröße eines Sum-Kommandos in Byte (deutlich unter den 2048 kB des Routers)."
+"Upper limit for the request and response size of a sum command in bytes (well below the router's 2048 kB)."
 const SUM_MAX_BYTES = 512 * 1024
 
 """
     SumResult
 
-Ergebnis eines Unterkommandos: `(result::UInt32, data::Vector{UInt8})`. `result == 0`
-heißt Erfolg; sonst ist `data` leer bzw. ohne Bedeutung.
+Result of a sub-command: `(result::UInt32, data::Vector{UInt8})`. `result == 0`
+means success; otherwise `data` is empty or meaningless.
 """
 const SumResult = NamedTuple{(:result, :data),Tuple{UInt32,Vector{UInt8}}}
 
-# Teilt Einträge in Gruppen: höchstens `max_entries` je Gruppe, Anfrage- und
-# Antwortgröße höchstens `max_bytes`. Ein Eintrag, der allein zu groß ist, bildet eine
-# eigene Gruppe (das Gerät entscheidet dann).
+# Splits entries into groups: at most `max_entries` per group, request and response size
+# at most `max_bytes`. An entry that is too large on its own forms its own group (the
+# device then decides).
 function _chunks(reqsz::Vector{Int}, respsz::Vector{Int}, max_entries::Integer, max_bytes::Integer)
-    max_entries >= 1 || throw(ArgumentError("max_entries muss ≥ 1 sein: $max_entries"))
-    max_bytes >= 1 || throw(ArgumentError("max_bytes muss ≥ 1 sein: $max_bytes"))
+    max_entries >= 1 || throw(ArgumentError("max_entries must be ≥ 1: $max_entries"))
+    max_bytes >= 1 || throw(ArgumentError("max_bytes must be ≥ 1: $max_bytes"))
     out = UnitRange{Int}[]
     n = length(reqsz)
     i = 1
@@ -75,11 +74,11 @@ function _sum_read(plc::ADSConnection, reqs::Vector{NTuple{3,UInt32}}, ctx::Abst
         end
         resp = _readwrite_raw(plc, ADSIGRP_SUMUP_READ, m, readlen, take!(io), c; kw...)
         length(resp) == readlen || throw(ProtocolError(
-            "$c: Sum-Read-Antwort hat $(length(resp)) statt $readlen Byte"))
-        r = _Reader(resp, "Sum-Read-Antwort")
-        results = UInt32[_read(r, UInt32, "Ergebnis") for _ in 1:m]
+            "$c: sum read response has $(length(resp)) instead of $readlen bytes"))
+        r = _Reader(resp, "sum read response")
+        results = UInt32[_read(r, UInt32, "result") for _ in 1:m]
         for (j, k) in enumerate(rg)
-            out[k] = (result = results[j], data = _readbytes(r, reqs[k][3], "Daten"))
+            out[k] = (result = results[j], data = _readbytes(r, reqs[k][3], "data"))
         end
     end
     return out
@@ -105,10 +104,10 @@ function _sum_write(plc::ADSConnection, reqs::Vector{Tuple{UInt32,UInt32,Vector{
         end
         resp = _readwrite_raw(plc, ADSIGRP_SUMUP_WRITE, m, 4m, take!(io), c; kw...)
         length(resp) == 4m || throw(ProtocolError(
-            "$c: Sum-Write-Antwort hat $(length(resp)) statt $(4m) Byte"))
-        r = _Reader(resp, "Sum-Write-Antwort")
+            "$c: sum write response has $(length(resp)) instead of $(4m) bytes"))
+        r = _Reader(resp, "sum write response")
         for k in rg
-            out[k] = (result = _read(r, UInt32, "Ergebnis"), data = UInt8[])
+            out[k] = (result = _read(r, UInt32, "result"), data = UInt8[])
         end
     end
     return out
@@ -136,20 +135,20 @@ function _sum_readwrite(plc::ADSConnection, reqs::Vector{Tuple{UInt32,UInt32,UIn
             write(io, reqs[k][4])
         end
         resp = _readwrite_raw(plc, ADSIGRP_SUMUP_READWRITE, m, readlen, take!(io), c; kw...)
-        r = _Reader(resp, "Sum-ReadWrite-Antwort")
+        r = _Reader(resp, "sum ReadWrite response")
         results = Vector{UInt32}(undef, m)
         lens = Vector{UInt32}(undef, m)
         for j in 1:m
-            results[j] = _read(r, UInt32, "Ergebnis")
-            lens[j] = _read(r, UInt32, "Länge")
+            results[j] = _read(r, UInt32, "result")
+            lens[j] = _read(r, UInt32, "length")
             lens[j] <= reqs[rg[j]][3] || throw(ProtocolError(
-                "$c: Eintrag $(rg[j]) liefert $(lens[j]) Byte, angefragt $(reqs[rg[j]][3])"))
+                "$c: entry $(rg[j]) returns $(lens[j]) bytes, requested $(reqs[rg[j]][3])"))
         end
         total = sum(Int, lens)
         _remaining(r) == total || throw(ProtocolError(
-            "$c: Sum-ReadWrite-Antwort hat $(_remaining(r)) Byte Daten, gemeldet $total"))
+            "$c: sum ReadWrite response has $(_remaining(r)) bytes of data, reported $total"))
         for (j, k) in enumerate(rg)
-            out[k] = (result = results[j], data = _readbytes(r, lens[j], "Daten"))
+            out[k] = (result = results[j], data = _readbytes(r, lens[j], "data"))
         end
     end
     return out
@@ -158,18 +157,18 @@ end
 """
     sum_read(plc, requests; max_entries = SUM_MAX_ENTRIES, max_bytes = SUM_MAX_BYTES) -> Vector{SumResult}
 
-Mehrere Lesezugriffe in einem Sum-Kommando (`ADSIGRP_SUMUP_READ`). `requests` enthält
-je Eintrag `(group, offset, length)`. Ergebnis je Eintrag `(result, data)`; bei
-`result == 0` hat `data` genau `length` Byte.
+Several reads in one sum command (`ADSIGRP_SUMUP_READ`). `requests` contains
+`(group, offset, length)` per entry. Result per entry `(result, data)`; with
+`result == 0`, `data` has exactly `length` bytes.
 
-Mehr als `max_entries` Einträge oder mehr als `max_bytes` Byte Anfrage bzw. Antwort
-werden automatisch auf mehrere Sum-Kommandos verteilt (je ein Roundtrip). Die Antwort
-wird streng geprüft (`ProtocolError` bei falscher Länge). Fehler des ganzen Kommandos:
-`ADSError`. Leere `requests`: leeres Ergebnis ohne Netzwerkzugriff.
+More than `max_entries` entries or more than `max_bytes` bytes of request or response
+are automatically split across several sum commands (one round trip each). The response
+is checked strictly (`ProtocolError` on a wrong length). Errors of the whole command:
+`ADSError`. Empty `requests`: empty result without network access.
 """
 function sum_read(plc::ADSConnection, requests; max_entries::Integer = SUM_MAX_ENTRIES,
                   max_bytes::Integer = SUM_MAX_BYTES)
-    reqs = NTuple{3,UInt32}[(_u32(g, "IndexGroup"), _u32(o, "IndexOffset"), _u32(n, "Länge"))
+    reqs = NTuple{3,UInt32}[(_u32(g, "IndexGroup"), _u32(o, "IndexOffset"), _u32(n, "length"))
                             for (g, o, n) in requests]
     return _sum_read(plc, reqs, "sum_read"; max_entries, max_bytes)
 end
@@ -177,9 +176,9 @@ end
 """
     sum_write(plc, requests; max_entries = SUM_MAX_ENTRIES, max_bytes = SUM_MAX_BYTES) -> Vector{SumResult}
 
-Mehrere Schreibzugriffe in einem Sum-Kommando (`ADSIGRP_SUMUP_WRITE`). `requests`
-enthält je Eintrag `(group, offset, data::AbstractVector{UInt8})`. Ergebnis je Eintrag
-`(result, data)` mit leerem `data`. Aufteilung und Prüfung wie bei [`sum_read`](@ref).
+Several writes in one sum command (`ADSIGRP_SUMUP_WRITE`). `requests`
+contains `(group, offset, data::AbstractVector{UInt8})` per entry. Result per entry
+`(result, data)` with empty `data`. Splitting and checking as for [`sum_read`](@ref).
 """
 function sum_write(plc::ADSConnection, requests; max_entries::Integer = SUM_MAX_ENTRIES,
                    max_bytes::Integer = SUM_MAX_BYTES)
@@ -191,32 +190,31 @@ end
 """
     sum_readwrite(plc, requests; max_entries = SUM_MAX_ENTRIES, max_bytes = SUM_MAX_BYTES) -> Vector{SumResult}
 
-Mehrere ReadWrite-Zugriffe in einem Sum-Kommando (`ADSIGRP_SUMUP_READWRITE`).
-`requests` enthält je Eintrag `(group, offset, readlen, data::AbstractVector{UInt8})`.
-Ergebnis je Eintrag `(result, data)`, `data` höchstens `readlen` Byte (gelieferte Länge).
-Aufteilung und Prüfung wie bei [`sum_read`](@ref).
+Several ReadWrite accesses in one sum command (`ADSIGRP_SUMUP_READWRITE`).
+`requests` contains `(group, offset, readlen, data::AbstractVector{UInt8})` per entry.
+Result per entry `(result, data)`, `data` at most `readlen` bytes (returned length).
+Splitting and checking as for [`sum_read`](@ref).
 """
 function sum_readwrite(plc::ADSConnection, requests; max_entries::Integer = SUM_MAX_ENTRIES,
                        max_bytes::Integer = SUM_MAX_BYTES)
     reqs = Tuple{UInt32,UInt32,UInt32,Vector{UInt8}}[
-        (_u32(g, "IndexGroup"), _u32(o, "IndexOffset"), _u32(rl, "Leselänge"), Vector{UInt8}(d))
+        (_u32(g, "IndexGroup"), _u32(o, "IndexOffset"), _u32(rl, "read length"), Vector{UInt8}(d))
         for (g, o, rl, d) in requests]
     return _sum_readwrite(plc, reqs, "sum_readwrite"; max_entries, max_bytes)
 end
 
 # ---------------------------------------------------------------------------
-# Über Symbolnamen
+# By symbol name
 # ---------------------------------------------------------------------------
 
 """
     ADSBulkError(op, errors)
 
-Fehler eines Sammelzugriffs: `errors` ist die Liste `name => ADSError` ALLER
-fehlgeschlagenen Einträge; die übrigen Einträge waren erfolgreich (beim Schreiben:
-wurden geschrieben). Kann der Client die Daten eines Eintrags nicht dekodieren (z. B.
-TOD-Wert über 24 h, Typ passt nicht zur gemeldeten Größe), steht dort
-`ADSError(0x706)` mit der Ursache im Kontext; die übrigen Einträge sind davon nicht
-betroffen.
+Error of a bulk access: `errors` is the list `name => ADSError` of ALL
+failed entries; the remaining entries succeeded (for writes: were written). If the
+client cannot decode the data of an entry (e.g. TOD value above 24 h, type does not
+match the reported size), the list contains `ADSError(0x706)` with the cause in the
+context; the remaining entries are not affected.
 """
 struct ADSBulkError <: Exception
     op::String
@@ -224,7 +222,7 @@ struct ADSBulkError <: Exception
 end
 
 function Base.showerror(io::IO, e::ADSBulkError)
-    print(io, "ADSBulkError: ", e.op, ": ", length(e.errors), " Einträge fehlgeschlagen")
+    print(io, "ADSBulkError: ", e.op, ": ", length(e.errors), " entries failed")
     for (name, err) in e.errors
         print(io, "\n  ", name, " => 0x", string(err.code; base = 16, pad = 4), " (",
               error_name(err.code), "): ", error_description(err.code))
@@ -233,7 +231,7 @@ end
 
 function _check_onerror(onerror::Symbol)
     onerror in (:throw, :return) || throw(ArgumentError(
-        "onerror muss :throw oder :return sein, nicht $(repr(onerror))"))
+        "onerror must be :throw or :return, not $(repr(onerror))"))
     return onerror
 end
 
@@ -246,20 +244,20 @@ function _finish(out::AbstractVector, names::Vector{String}, onerror::Symbol, op
     return out
 end
 
-# Nummer der Verbindung, zu der die Handles der Einträge `idx` gehören. Stammen sie aus
-# verschiedenen Verbindungen (Neuaufbau mitten im Zugriff), ist der Zugriff ungültig.
+# Number of the connection to which the handles of entries `idx` belong. If they come from
+# different connections (reconnect in the middle of the access), the access is invalid.
 function _common_conngen(entries, idx::Vector{Int}, ctx::AbstractString)
     gen = (entries[idx[1]]::_SymEntry).conngen
     all(i -> (entries[i]::_SymEntry).conngen == gen, idx) || throw(ADSError(_CONN_LOST,
-        _ctx(ctx, "Verbindung wurde während des Zugriffs neu aufgebaut")))
+        _ctx(ctx, "connection was re-established during the access")))
     return gen
 end
 
-# Liest die Werte der Einträge `idx` in einem Sum-Read über ihre Handles (gebunden an die
-# Verbindung der Handles). Ein Fehler des ganzen Kommandos mit Veraltet-Code wird auf alle
-# Einträge verteilt.
+# Reads the values of entries `idx` in one sum read via their handles (bound to the
+# connection of the handles). An error of the whole command with a stale code is
+# distributed to all entries.
 function _sum_read_values(plc::ADSConnection, entries, idx::Vector{Int})
-    ctx = "read ($(length(idx)) Symbole)"
+    ctx = "read ($(length(idx)) symbols)"
     gen = _common_conngen(entries, idx, ctx)
     reqs = NTuple{3,UInt32}[(ADSIGRP_SYM_VALBYHND, (entries[i]::_SymEntry).handle,
                              UInt32(plc_sizeof((entries[i]::_SymEntry).ptype::PLCType)))
@@ -272,13 +270,13 @@ function _sum_read_values(plc::ADSConnection, entries, idx::Vector{Int})
     end
 end
 
-# Kern des Sammel-Lesens: füllt `out` mit Werten bzw. ADSError. Einträge mit
-# Veraltet-Code werden verworfen, neu aufgelöst (in `entries` ersetzt) und einmal neu
-# gelesen. Ein Eintrag, dessen Typ oder Daten der Client nicht dekodieren kann, wird zum
-# Fehler nur dieses Eintrags (`ADSError(0x706)`, siehe `_entry_data_error`).
+# Core of the bulk read: fills `out` with values or ADSError. Entries with a stale code
+# are discarded, resolved again (replaced in `entries`) and read once more. An entry whose
+# type or data the client cannot decode becomes an error of this entry only
+# (`ADSError(0x706)`, see `_entry_data_error`).
 function _bulk_read!(out::AbstractVector, plc::ADSConnection, names::Vector{String},
                      entries::Vector{Union{_SymEntry,ADSError}})
-    # Einträge ohne verwertbare Typbeschreibung gar nicht erst lesen.
+    # Do not even read entries without a usable type description.
     function readable!(i, e)
         if e isa ADSError
             out[i] = e
@@ -331,16 +329,16 @@ end
     read(plc::ADSConnection, (a = "MAIN.a", b = "MAIN.b"); onerror = :throw) -> NamedTuple
     read(plc::ADSConnection, (:a => "MAIN.a", :b => "MAIN.b"); onerror = :throw) -> NamedTuple
 
-Liest mehrere SPS-Variablen mit einem Sum-Kommando (Typen aus der Symbolinformation wie
-bei `read(plc, name)`). Fehlende Handles und Symbolinformationen werden beim ersten
-Aufruf gebündelt geholt und gecacht; danach ist es genau EIN Roundtrip je Aufruf,
-solange alles in ein Sum-Kommando passt (500 Einträge, [`SUM_MAX_BYTES`](@ref)).
-Veraltete Handles (0x711, 0x710, 0x70C) werden transparent erneuert.
+Reads several PLC variables with one sum command (types from the symbol information as
+for `read(plc, name)`). Missing handles and symbol information are fetched in bulk on the
+first call and cached; after that it is exactly ONE round trip per call, as long as
+everything fits into one sum command (500 entries, [`SUM_MAX_BYTES`](@ref)).
+Stale handles (0x711, 0x710, 0x70C) are renewed transparently.
 
-Fehler einzelner Einträge (auch nicht dekodierbare Daten, siehe [`ADSBulkError`](@ref)):
-mit `onerror = :throw` ein `ADSBulkError` mit allen fehlgeschlagenen Namen, mit
-`onerror = :return` steht an deren Stelle der `ADSError`. Fehler der ganzen Anfrage
-(Verbindung, Zeitüberschreitung) werden immer geworfen. Für zyklisches Lesen siehe
+Errors of individual entries (including undecodable data, see [`ADSBulkError`](@ref)):
+with `onerror = :throw` an `ADSBulkError` with all failed names, with
+`onerror = :return` the `ADSError` takes their place. Errors of the whole request
+(connection, timeout) are always thrown. For cyclic reading see
 [`SymbolGroup`](@ref).
 """
 function Base.read(plc::ADSConnection, names::AbstractVector{<:AbstractString};
@@ -367,12 +365,12 @@ Base.read(plc::ADSConnection, spec::Tuple{Vararg{Pair{Symbol,<:AbstractString}}}
 """
     write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractString}}; onerror = :throw)
 
-Schreibt mehrere SPS-Variablen mit einem Sum-Kommando, z. B.
-`write(plc, ["MAIN.a" => 1, "MAIN.b" => 2.0])`. Konvertierung wie bei
-`write(plc, name, x)`; Konvertierungsfehler werden vor dem Senden gemeldet (dann wird
-nichts geschrieben). Fehler einzelner Einträge wie beim Sammel-Lesen: `onerror = :throw`
-wirft [`ADSBulkError`](@ref) (gibt sonst `nothing` zurück), `onerror = :return` liefert
-je Eintrag `nothing` oder den `ADSError`.
+Writes several PLC variables with one sum command, e.g.
+`write(plc, ["MAIN.a" => 1, "MAIN.b" => 2.0])`. Conversion as for
+`write(plc, name, x)`; conversion errors are reported before sending (then nothing
+is written). Errors of individual entries as for the bulk read: `onerror = :throw`
+throws [`ADSBulkError`](@ref) (otherwise returns `nothing`), `onerror = :return` returns
+`nothing` or the `ADSError` per entry.
 """
 function Base.write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractString}};
                     onerror::Symbol = :throw)
@@ -395,9 +393,9 @@ function Base.write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractS
                 data = try
                     encode(_write_ptype(e, vals[i]), vals[i]; encoding = plc.string_encoding)
                 catch err
-                    # Im ersten Durchgang: vor dem Senden melden, nichts wird geschrieben.
-                    # Im zweiten (Typ nach Programmwechsel geändert) sind andere Einträge
-                    # schon geschrieben: Fehler nur dieses Eintrags.
+                    # First pass: report before sending, nothing is written.
+                    # In the second pass (type changed after a program change) other entries
+                    # have already been written: error of this entry only.
                     (attempt == 2 && _is_decode_error(err)) || rethrow()
                     out[i] = _entry_data_error("write $(ns[i])", err)
                     continue
@@ -407,7 +405,7 @@ function Base.write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractS
             end
             todo = sent
             isempty(todo) && break
-            ctx = "write ($(length(todo)) Symbole)"
+            ctx = "write ($(length(todo)) symbols)"
             res = try
                 _sum_write(plc, reqs, ctx; conngen = _common_conngen(entries, todo, ctx))
             catch err
@@ -444,19 +442,19 @@ end
     SymbolGroup(plc, (a = "MAIN.a", b = "MAIN.b"); onerror = :throw)
     SymbolGroup(plc, (:a => "MAIN.a", :b => "MAIN.b"); onerror = :throw)
 
-Vorbereitete Gruppe von SPS-Variablen für zyklisches Lesen. Der Konstruktor holt alle
-Handles und Symbolinformationen (gebündelt) und wirft bei unbekannten Symbolen einen
-[`ADSBulkError`](@ref) (mit `onerror = :return` bleiben sie als `ADSError` stehen).
+Prepared group of PLC variables for cyclic reading. The constructor fetches all handles
+and symbol information (in bulk) and throws an [`ADSBulkError`](@ref) for unknown symbols
+(with `onerror = :return` they remain as `ADSError`).
 
-`read(group)` liest alle Werte mit genau einem Sum-Read (ohne Namensauflösung und
-Cache-Zugriffe) und liefert einen `Vector{Any}` bzw. bei benannter Form ein
-`NamedTuple`. `read!(group, values)` füllt einen vorhandenen Vektor. Veraltete Handles
-(z. B. nach neuem SPS-Programm, 0x711) werden transparent erneuert, ebenso nach einem
-Neuaufbau der Verbindung (siehe [`ADSConnection`](@ref)); ein Zyklus, während dessen die
-Verbindung abbricht, wirft den Verbindungsfehler und wird nicht wiederholt. Mehrere Tasks
-dürfen dieselbe Gruppe lesen; ihre Aufrufe laufen nacheinander.
+`read(group)` reads all values with exactly one sum read (without name resolution or
+cache accesses) and returns a `Vector{Any}` or, for the named form, a
+`NamedTuple`. `read!(group, values)` fills an existing vector. Stale handles
+(e.g. after a new PLC program, 0x711) are renewed transparently, as are handles after a
+reconnect (see [`ADSConnection`](@ref)); a cycle during which the connection drops
+throws the connection error and is not repeated. Several tasks may read the same group;
+their calls run one after another.
 """
-mutable struct SymbolGroup{K}             # K: `nothing` oder Tupel der Feldnamen
+mutable struct SymbolGroup{K}             # K: `nothing` or tuple of field names
     const plc::ADSConnection
     const names::Vector{String}
     const onerror::Symbol
@@ -494,26 +492,28 @@ SymbolGroup(plc::ADSConnection, spec::Tuple{Vararg{Pair{Symbol,<:AbstractString}
 Base.length(g::SymbolGroup) = length(g.names)
 
 function Base.show(io::IO, g::SymbolGroup)
-    print(io, "SymbolGroup(", length(g.names), " Symbole @ ", g.plc.target, ')')
+    print(io, "SymbolGroup(", length(g.names), " symbols @ ", g.plc.target, ')')
 end
 
 """
     read!(group::SymbolGroup, values::AbstractVector) -> values
 
-Liest alle Werte der Gruppe nach `values` (Länge = Anzahl Symbole). Fehlerbehandlung
-nach `onerror` der Gruppe.
+Reads all values of the group into `values` (length = number of symbols). Error handling
+according to the group's `onerror`.
 """
 function Base.read!(g::SymbolGroup, values::AbstractVector)
+    Base.require_one_based_indexing(values)
     length(values) == length(g.names) || throw(ArgumentError(
-        "values hat $(length(values)) Einträge, die Gruppe $(length(g.names))"))
+        "values has $(length(values)) entries, the group $(length(g.names))"))
     isempty(values) && return values
     lock(g.lock) do
-        # Zuerst ggf. neu verbinden: ein Neuaufbau erhöht `symgen`, die Gruppe holt dann ihre
-        # Handles neu, statt im ersten Zyklus danach an Handles der alten Verbindung zu scheitern.
+        # Reconnect first if needed: a reconnect increments `symgen`, and the group then
+        # fetches its handles again instead of failing on handles of the old connection in
+        # the first cycle afterwards.
         _ensure_connected(g.plc, "read (SymbolGroup)")
         gen = @lock g.plc.lock g.plc.symgen
         if gen != g.gen
-            # Programmwechsel an anderer Stelle erkannt: Einträge neu aus dem Cache holen.
+            # Program change detected elsewhere: fetch entries again from the cache.
             g.entries = _resolve!(g.plc, g.names)
             g.gen = gen
         end
@@ -523,9 +523,9 @@ function Base.read!(g::SymbolGroup, values::AbstractVector)
 end
 
 """
-    read(group::SymbolGroup) -> Vector{Any} oder NamedTuple
+    read(group::SymbolGroup) -> Vector{Any} or NamedTuple
 
-Liest alle Werte der Gruppe mit einem Sum-Read, siehe [`SymbolGroup`](@ref).
+Reads all values of the group with one sum read, see [`SymbolGroup`](@ref).
 """
 Base.read(g::SymbolGroup{nothing}) = read!(g, Vector{Any}(undef, length(g.names)))
 

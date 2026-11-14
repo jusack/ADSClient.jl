@@ -1,5 +1,4 @@
 using TestItemRunner
 
-# Hardware-Tests (Tag :hardware) laufen nur auf ausdrücklichen Wunsch,
-# siehe test/hardware/ (kommt später).
+# Hardware tests (tag :hardware) only run when explicitly requested.
 @run_package_tests filter = ti -> !(:hardware in ti.tags)

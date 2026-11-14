@@ -1,4 +1,4 @@
-@testitem "AmsNetId: Konstruktion und Parsen" tags = [:unit] begin
+@testitem "AmsNetId: construction and parsing" tags = [:unit] begin
     using Sockets: @ip_str
 
     id = AmsNetId("192.168.0.2.1.1")
@@ -23,7 +23,7 @@
     @test_throws ArgumentError AmsNetId(-1, 2, 3, 4, 5, 6)
 end
 
-@testitem "AmsNetId: Ausgabe, Gleichheit, Hash, Makro" tags = [:unit] begin
+@testitem "AmsNetId: printing, equality, hash, macro" tags = [:unit] begin
     id = AmsNetId("192.168.0.2.1.1")
     @test string(id) == "192.168.0.2.1.1"
     @test sprint(show, id) == "netid\"192.168.0.2.1.1\""
@@ -41,7 +41,7 @@ end
     @test length(Set([a, b, c])) == 2
     @test Dict(a => 1)[b] == 1
 
-    # Ungültige Literale fallen schon beim Einlesen auf.
+    # Invalid literals are rejected when the code is parsed.
     @test_throws Exception eval(Meta.parse("netid\"1.2.3\""))
 end
 
@@ -73,12 +73,12 @@ end
     @test repr(ADSSTATE_RUN) == "ADSSTATE_RUN"
     @test repr(ADSSTATE_INVALID) == "ADSSTATE_INVALID"
     @test repr(ADSSTATE_EXCEPTION) == "ADSSTATE_EXCEPTION"
-    # Unbekannte Werte werfen nicht.
+    # Unknown values do not throw.
     s = AdsState(0x1234)
     @test s.value == 0x1234
     @test repr(s) == "AdsState(0x1234)"
     @test repr(AdsState(20)) == "AdsState(0x0014)"
-    # Alle 20 Zustände haben einen eigenen Namen.
+    # All 20 states have their own name.
     names = Set(repr(AdsState(i)) for i in 0:19)
     @test length(names) == 20
     @test all(startswith("ADSSTATE_"), names)
@@ -95,7 +95,7 @@ end
     @test Ports.R0_RTIME == 200
     @test Ports.R0_TRACE == 290
     @test Ports.R0_IO == 300
-    # Keine TwinCAT-2-SPS-Ports.
+    # No TwinCAT 2 PLC ports.
     vals = [getfield(Ports, n) for n in names(Ports; all = true)
             if isdefined(Ports, n) && getfield(Ports, n) isa UInt16]
     @test !isempty(vals)

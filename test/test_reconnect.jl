@@ -1,12 +1,12 @@
-# Wiederverbinden: transparenter Neuaufbau, keine Wiederholung unterwegs abgebrochener
-# Anfragen, reconnect_delay, reconnect_after_timeouts, Handles, Nebenläufigkeit, Lecks.
+# Reconnect: transparent re-establishment, no repetition of requests aborted in flight,
+# reconnect_delay, reconnect_after_timeouts, handles, concurrency, leaks.
 
-@testitem "Wiederverbinden: transparent, Handles neu, lokale Adresse gleich" tags = [:integration, :robustness] setup = [MockSetup] begin
+@testitem "Reconnect: transparent, new handles, same local address" tags = [:integration, :robustness] setup = [MockSetup] begin
     using BeckhoffADS: local_address, reconnects, isdisconnected, CMD_WRITE
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
-    # gleiche Größe, verschiedene Werte: ein vertauschter Handle fiele sofort auf
+    # Same size, different values: a swapped handle would show up immediately
     MockServer.add_typed_symbol!(server, "MAIN.a", "DINT", 111)
     MockServer.add_typed_symbol!(server, "MAIN.b", "DINT", 222)
     plc = MockSetup.connect(server; timeout = 1, reconnect_delay = 0.3, connect_timeout = 0.5)
@@ -16,19 +16,19 @@
         @test read(plc, "MAIN.b") == 222
         @test isconnected(plc) && reconnects(plc) == 0
 
-        # Abbruch erkannt, bevor die nächste Anfrage gesendet wird: transparent
+        # Disconnect detected before the next request is sent: transparent
         MockServer.disconnect_clients!(server)
         @test MockSetup.waitfor(() -> !isconnected(plc))
         @test isopen(plc)
-        @test occursin("getrennt", sprint(show, plc))
+        @test occursin("disconnected", sprint(show, plc))
         gen = plc.symgen
         @test read(plc, "MAIN.a") == 111
         @test reconnects(plc) == 1 && isconnected(plc)
-        @test plc.symgen > gen                      # Cache ohne Freigabe verworfen
-        @test local_address(plc.transport) == addr  # NetId und Port bleiben
+        @test plc.symgen > gen                      # cache discarded without releasing
+        @test local_address(plc.transport) == addr  # NetId and port stay the same
         @test state(plc).ads == ADSSTATE_RUN
 
-        # Anfrage unterwegs beim Abbruch: Fehler, KEINE Wiederholung (auch nicht Schreiben)
+        # Request in flight at the disconnect: error, NO repetition (writes included)
         server.drop_responses = true
         writes() = count(f -> f[23] == CMD_WRITE, MockServer.received_frames(server))
         w0 = writes()
@@ -40,31 +40,31 @@
         @test e isa ADSError && isdisconnected(e)
         server.drop_responses = false
         @test writes() == w0 + 1
-        @test server.request_count == c0 + 1        # nichts nachgeschickt
-        @test read(plc, 0x4020, 0, 2) == UInt8[1, 2]   # nächster Aufruf verbindet neu
+        @test server.request_count == c0 + 1        # nothing re-sent
+        @test read(plc, 0x4020, 0, 2) == UInt8[1, 2]   # the next call reconnects
         @test reconnects(plc) == 2
 
-        # Server aus: Fehler isdisconnected, danach innerhalb reconnect_delay sofort und
-        # ohne Netzwerk
+        # Server down: isdisconnected error, then within reconnect_delay immediately and
+        # without network access
         MockServer.stop!(server)
         t = @elapsed e = catcherr(() -> read(plc, "MAIN.a"))
         @test e isa ADSError && isdisconnected(e)
-        @test t < 1.5                                # höchstens connect_timeout + Reserve
+        @test t < 1.5                                # at most connect_timeout + margin
         t = @elapsed e2 = catcherr(() -> state(plc))
         @test e2 isa ADSError && isdisconnected(e2)
-        @test occursin("nächster Versuch", e2.context)
+        @test occursin("next attempt", e2.context)
         @test t < 0.1
         @test isopen(plc) && !isconnected(plc)
 
-        # Neustart: Handle-Nummern beginnen von vorn, B wird zuerst neu aufgelöst und
-        # bekommt die alte Nummer von A. Ein alter Handle darf nie benutzt werden.
+        # Restart: handle numbers start over, B is resolved first and gets A's old
+        # number. An old handle must never be used.
         MockServer.restart!(server)
         @test MockSetup.waitfor(() -> catcherr(() -> read(plc, "MAIN.b")) == 222, 3.0)
         @test read(plc, "MAIN.a") == 111
         @test read(plc, ["MAIN.a", "MAIN.b"]) == Any[111, 222]
         @test MockServer.handle_count(server) == 2
 
-        # reconnect! erzwingt einen Neuaufbau
+        # reconnect! forces a reconnect
         n = reconnects(plc)
         @test reconnect!(plc) === plc
         @test reconnects(plc) == n + 1
@@ -81,13 +81,13 @@
     end
 end
 
-@testitem "Wiederverbinden: reconnect = false, transport_factory, Argumente" tags = [:integration] setup = [MockSetup] begin
+@testitem "Reconnect: reconnect = false, transport_factory, arguments" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: reconnects, isdisconnected
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
     try
-        # reconnect = false: bisheriges Verhalten, reconnect! trotzdem möglich
+        # reconnect = false: a disconnected connection stays disconnected, reconnect! still works
         plc = MockSetup.connect(server; reconnect = false)
         state(plc)
         MockServer.disconnect_clients!(server)
@@ -99,10 +99,10 @@ end
         @test isopen(plc) && state(plc).ads == ADSSTATE_RUN && reconnects(plc) == 1
         close(plc)
 
-        # vorhandener Transport: ohne Fabrik kein Neuaufbau
+        # Existing transport: no reconnect without a factory
         tgt = MockSetup.target(server)
         plc = ADSConnection(MockSetup.transport(server), tgt)
-        state(plc)                       # Server hat die Verbindung sicher angenommen
+        state(plc)                       # the server has definitely accepted the connection
         MockServer.disconnect_clients!(server)
         @test MockSetup.waitfor(() -> !isopen(plc))
         @test catcherr(() -> state(plc)).code == 0x748
@@ -110,7 +110,7 @@ end
         close(plc)
         @test_throws ArgumentError ADSConnection(MockSetup.transport(server), tgt; reconnect = true)
 
-        # mit Fabrik
+        # With a factory
         calls = Threads.Atomic{Int}(0)
         fab() = (Threads.atomic_add!(calls, 1); MockSetup.transport(server))
         plc = ADSConnection(fab(), tgt; transport_factory = fab, timeout = 1)
@@ -122,18 +122,18 @@ end
         @test calls[] == 2 && reconnects(plc) == 1
         close(plc)
 
-        # Fabrik, die etwas anderes als einen Verbindungsfehler wirft: isdisconnected
+        # Factory that throws something other than a connection error: isdisconnected
         bad = Ref(false)
-        fab2() = bad[] ? error("kaputt") : MockSetup.transport(server)
+        fab2() = bad[] ? error("broken") : MockSetup.transport(server)
         plc = ADSConnection(fab2(), tgt; transport_factory = fab2, reconnect_delay = 0)
         state(plc)
         bad[] = true
         MockServer.disconnect_clients!(server)
         @test MockSetup.waitfor(() -> !isconnected(plc))
         e = catcherr(() -> state(plc))
-        @test e isa ADSError && isdisconnected(e) && occursin("kaputt", e.context)
+        @test e isa ADSError && isdisconnected(e) && occursin("broken", e.context)
         bad[] = false
-        @test state(plc).ads == ADSSTATE_RUN       # reconnect_delay = 0: sofort wieder
+        @test state(plc).ads == ADSSTATE_RUN       # reconnect_delay = 0: reconnects immediately
         close(plc)
 
         @test_throws ArgumentError MockSetup.connect(server; reconnect_after_timeouts = -1)
@@ -143,7 +143,7 @@ end
     end
 end
 
-@testitem "Wiederverbinden: reconnect_after_timeouts (schwarzes Loch)" tags = [:integration, :robustness] setup = [MockSetup] begin
+@testitem "Reconnect: reconnect_after_timeouts (black hole)" tags = [:integration, :robustness] setup = [MockSetup] begin
     using BeckhoffADS: reconnects, istimeout
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
@@ -155,7 +155,7 @@ end
             @test istimeout(catcherr(() -> state(plc)))
             @test isconnected(plc)
         end
-        # eine Antwort (auch eine Fehlerantwort) setzt den Zähler zurück
+        # A response (including an error response) resets the counter
         server.drop_responses = false
         @test catcherr(() -> read(plc, 0x9999, 0, 1)).code == 0x702
         server.drop_responses = true
@@ -163,17 +163,17 @@ end
             @test istimeout(catcherr(() -> state(plc)))
         end
         @test isconnected(plc)
-        e = catcherr(() -> state(plc))               # dritte in Folge: Transport zu
+        e = catcherr(() -> state(plc))               # third in a row: transport closed
         @test istimeout(e)
         @test !isconnected(plc) && isopen(plc)
         a0 = server.accept_count
-        @test istimeout(catcherr(() -> state(plc)))  # verbindet neu (wird angenommen), Timeout
+        @test istimeout(catcherr(() -> state(plc)))  # reconnects (accepted), timeout
         @test server.accept_count == a0 + 1 && reconnects(plc) == 1
         server.drop_responses = false
         @test state(plc).ads == ADSSTATE_RUN
         close(plc)
 
-        # abgeschaltet: Verbindung bleibt trotz vieler Timeouts
+        # Disabled: the connection stays up despite many timeouts
         plc = MockSetup.connect(server; timeout = 0.05, reconnect_after_timeouts = 0)
         server.drop_responses = true
         for _ in 1:5
@@ -189,7 +189,7 @@ end
     end
 end
 
-@testitem "Wiederverbinden: viele Tasks, genau ein Verbindungsversuch" tags = [:integration, :robustness] setup = [MockSetup] begin
+@testitem "Reconnect: many tasks, exactly one connection attempt" tags = [:integration, :robustness] setup = [MockSetup] begin
     using BeckhoffADS: reconnects, isdisconnected
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
@@ -197,7 +197,7 @@ end
     MockServer.add_typed_symbol!(server, "MAIN.x", "DINT", 5)
     tgt = MockSetup.target(server)
     try
-        # Server erreichbar: 16 Tasks gleichzeitig nach einer Trennung -> ein Neuaufbau
+        # Server reachable: 16 concurrent tasks after a disconnect -> one reconnect
         plc = MockSetup.connect(server; timeout = 2)
         read(plc, "MAIN.x")
         MockServer.disconnect_clients!(server)
@@ -211,7 +211,7 @@ end
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 1)
         close(plc)
 
-        # Server weg: ein einziger Versuch, alle anderen warten darauf bzw. scheitern sofort
+        # Server gone: a single attempt; all others wait for it or fail immediately
         calls = Threads.Atomic{Int}(0)
         fab() = (Threads.atomic_add!(calls, 1); MockSetup.transport(server; connect_timeout = 0.5))
         plc = ADSConnection(fab(), tgt; transport_factory = fab, reconnect_delay = 5)
@@ -224,7 +224,7 @@ end
         end
         @test ok
         @test all(t -> (e = fetch(t); e isa ADSError && isdisconnected(e)), tasks)
-        @test calls[] == 2                          # Erstaufbau + genau ein Versuch
+        @test calls[] == 2                          # initial connect + exactly one attempt
         @test t < 2
         close(plc)
         @test !plc.connecting
@@ -233,15 +233,15 @@ end
     end
 end
 
-@testitem "Wiederverbinden: close während eines Verbindungsversuchs" tags = [:integration, :robustness] setup = [MockSetup] begin
+@testitem "Reconnect: close during a connection attempt" tags = [:integration, :robustness] setup = [MockSetup] begin
     using BeckhoffADS: TCPTransport, isdisconnected
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
     tgt = MockSetup.target(server)
     try
-        # Fabrik blockiert, bis sie freigegeben wird: close wartet auf sie, verwirft den
-        # neuen Transport und verbindet danach nie wieder.
+        # The factory blocks until it is released: close waits for it, discards the new
+        # transport and never reconnects afterwards.
         gate = Channel{Nothing}(1)
         entered = Threads.Event()
         calls = Threads.Atomic{Int}(0)
@@ -259,7 +259,7 @@ end
         wait(entered)
         closer = Threads.@spawn close(plc)
         sleep(0.05)
-        @test !istaskdone(closer)                  # wartet auf den laufenden Versuch
+        @test !istaskdone(closer)                  # waits for the running attempt
         put!(gate, nothing)
         @test MockSetup.alldone([req, closer], 5)
         e = fetch(req)
@@ -267,10 +267,10 @@ end
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 0)
         @test catcherr(() -> state(plc)).code == 0x748
         @test calls[] == 1 && !isopen(plc) && !isconnected(plc)
-        close(plc)                                 # doppelt
+        close(plc)                                 # twice
 
-        # eingebauter Verbindungsaufbau wird von close abgebrochen (Ziel nicht routbar;
-        # ohne Netz scheitert der Versuch sofort, close ist dann ebenso schnell)
+        # close aborts the built-in connection setup (target not routable; without a
+        # network the attempt fails immediately, and close is just as fast)
         fac = cancel -> TCPTransport("192.0.2.1", 48898; connect_timeout = 10, _cancel = cancel)
         plc = ADSConnection(MockSetup.transport(server), tgt; reconnect = true, _factory = fac)
         state(plc)
@@ -289,7 +289,7 @@ end
     end
 end
 
-@testitem "Wiederverbinden: keine Lecks bei 200× Trennen/Verbinden" tags = [:integration, :robustness] setup = [MockSetup] begin
+@testitem "Reconnect: no leaks with 200× disconnect/reconnect" tags = [:integration, :robustness] setup = [MockSetup] begin
     using BeckhoffADS: reconnects
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -311,7 +311,7 @@ end
         close(plc)
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 0)
 
-        # 200× Verbindung öffnen und schließen
+        # Open and close a connection 200×
         for i in 1:200
             ADSConnection(server.netid, server.port; host = "127.0.0.1", tcp_port = server.tcp_port,
                           local_netid = MockSetup.CLIENT_NETID) do c
@@ -319,7 +319,7 @@ end
             end
         end
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 0)
-        @test length(server.tasks) < 50            # beendete Tasks werden ausgeräumt
+        @test length(server.tasks) < 50            # finished tasks are cleaned up
     finally
         close(server)
     end

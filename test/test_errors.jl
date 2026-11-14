@@ -1,4 +1,4 @@
-@testitem "Fehlertabelle" tags = [:unit] begin
+@testitem "Error table" tags = [:unit] begin
     using BeckhoffADS: ERRORS, ERROR_ALIASES, error_name, error_description, error_code
 
     @test error_name(0x6) == "ERR_TARGETPORTNOTFOUND"
@@ -10,11 +10,11 @@
     @test error_name(0x1000) == "RTERR_INTERNAL"
     @test error_name(0x99999) == "UNKNOWN"
     @test error_name(-1) == "UNKNOWN"
-    @test error_description(0x99999) == "unbekannter Fehlercode"
+    @test error_description(0x99999) == "unknown error code"
     @test !isempty(error_description(0x710))
 
-    # Gruppen laut Infosys: global 0x0–0x1E, Router 0x500–0x50D, ADS 0x700–0x739,
-    # 0x740–0x749, 0x750–0x756, RTime 16 Codes.
+    # Groups according to Infosys: global 0x0–0x1E, router 0x500–0x50D, ADS 0x700–0x739,
+    # 0x740–0x749, 0x750–0x756, RTime 16 codes.
     @test all(c -> haskey(ERRORS, c), 0x0000:0x001E)
     @test all(c -> haskey(ERRORS, c), 0x0500:0x050D)
     @test all(c -> haskey(ERRORS, c), 0x0700:0x0739)
@@ -23,7 +23,7 @@
     @test count(c -> 0x1000 <= c < 0x2000, keys(ERRORS)) == 16
     @test count(c -> c < 0x2000, keys(ERRORS)) == 136
 
-    # Namen eindeutig, Präfix passt zur Gruppe, Beschreibungen nicht leer.
+    # Names are unique, the prefix matches the group, descriptions are not empty.
     names = [n for (n, _) in values(ERRORS)]
     @test allunique(names)
     @test all(!isempty(d) for (_, d) in values(ERRORS))
@@ -39,11 +39,11 @@
         end
     end
 
-    # Zusätzliche Namen aus AdsDef.h.
+    # Additional names from AdsDef.h.
     @test "GLOBALERR_MISSING_ROUTE" in ERROR_ALIASES[0x7]
     @test error_code("GLOBALERR_MISSING_ROUTE") == 0x7
     @test error_code("ADSERR_DEVICE_SYMBOLNOTFOUND") == 0x710
-    @test error_code("GIBTS_NICHT") === nothing
+    @test error_code("DOES_NOT_EXIST") === nothing
     @test all(haskey(ERRORS, c) for c in keys(ERROR_ALIASES))
 end
 
@@ -58,15 +58,15 @@ end
     msg = sprint(showerror, e)
     @test occursin("0x0710", msg)
     @test occursin("ADSERR_DEVICE_SYMBOLNOTFOUND", msg)
-    @test occursin("Symbol nicht gefunden", msg)
+    @test occursin("symbol not found", msg)
     @test occursin("read MAIN.x", msg)
-    @test occursin("Hinweis", msg)
+    @test occursin("Hint", msg)
 
     for c in (0x6, 0x7, 0x745, 0x710, 0x711)
-        @test occursin("Hinweis", sprint(showerror, ADSError(c)))
+        @test occursin("Hint", sprint(showerror, ADSError(c)))
     end
-    @test occursin("Route", sprint(showerror, ADSError(0x7)))
-    @test !occursin("Hinweis", sprint(showerror, ADSError(0x702)))
+    @test occursin("route", sprint(showerror, ADSError(0x7)))
+    @test !occursin("Hint", sprint(showerror, ADSError(0x702)))
 
     unknown = sprint(showerror, ADSError(0xdeadbeef, "x"))
     @test occursin("0xdeadbeef", unknown)
@@ -104,12 +104,12 @@ end
     @test !isdisconnected(ADSError(0x745))
     @test !isdisconnected(ADSError(0x710))
     @test !isdisconnected(EOFError())
-    @test occursin("Hinweis", sprint(showerror, ADSError(0x748)))
+    @test occursin("Hint", sprint(showerror, ADSError(0x748)))
 end
 
 @testitem "ProtocolError" tags = [:unit] begin
     using BeckhoffADS: ProtocolError
-    e = ProtocolError("kaputt")
+    e = ProtocolError("broken")
     @test e isa Exception
-    @test sprint(showerror, e) == "ProtocolError: kaputt"
+    @test sprint(showerror, e) == "ProtocolError: broken"
 end

@@ -1,18 +1,18 @@
-# Kodierung von SPS-Datentypen <-> Julia.
+# Encoding of PLC data types <-> Julia.
 #
-# Zwei Ebenen:
-# - Julia-Typ-Ebene für Typen, die 1:1 einem SPS-Typ entsprechen: `plc_sizeof(T)`,
-#   `decode(T, bytes)`, `encode(x)` (Grundtypen und die Zeit-Typen aus `Dates`).
-# - Typbeschreibungen (`PLCType`) für alles, was eine Größe oder Kodierung braucht
-#   (STRING(n), WSTRING(n), ARRAY …) oder nicht eindeutig ist: `plc_sizeof(pt)`,
+# Two levels:
+# - Julia type level for types that correspond 1:1 to a PLC type: `plc_sizeof(T)`,
+#   `decode(T, bytes)`, `encode(x)` (primitive types and the time types from `Dates`).
+# - Type descriptions (`PLCType`) for everything that needs a size or an encoding
+#   (STRING(n), WSTRING(n), ARRAY …) or is ambiguous: `plc_sizeof(pt)`,
 #   `decode(pt, bytes; encoding)`, `encode(pt, x; encoding)`, `juliatype(pt)`.
-#   `parse_plctype` erzeugt sie aus TwinCAT-Typnamen.
-# Alle Werte sind Little-Endian, unabhängig von der Byteorder des Rechners.
+#   `parse_plctype` creates them from TwinCAT type names.
+# All values are little-endian, regardless of the host's byte order.
 
 """
     PLCPrimitive
 
-Julia-Typen, die direkt einem SPS-Grundtyp entsprechen: `Bool` (BOOL), `Int8`…`Int64`,
+Julia types that correspond directly to a PLC primitive type: `Bool` (BOOL), `Int8`…`Int64`,
 `UInt8`…`UInt64` (SINT…LINT, USINT/BYTE…ULINT/LWORD), `Float32` (REAL), `Float64` (LREAL).
 """
 const PLCPrimitive = Union{Bool,Int8,Int16,Int32,Int64,UInt8,UInt16,UInt32,UInt64,
@@ -21,7 +21,7 @@ const PLCPrimitive = Union{Bool,Int8,Int16,Int32,Int64,UInt8,UInt16,UInt32,UInt6
 """
     PLCTimeType
 
-Julia-Typen der SPS-Zeit-Typen: `Dates.Millisecond` (TIME), `Dates.Time` (TOD),
+Julia types of the PLC time types: `Dates.Millisecond` (TIME), `Dates.Time` (TOD),
 `Dates.Date` (DATE), `Dates.DateTime` (DT), `Dates.Nanosecond` (LTIME).
 """
 const PLCTimeType = Union{Millisecond,Time,Date,DateTime,Nanosecond}
@@ -29,8 +29,8 @@ const PLCTimeType = Union{Millisecond,Time,Date,DateTime,Nanosecond}
 """
     PLCFixed
 
-Julia-Typen mit fester SPS-Entsprechung: [`PLCPrimitive`](@ref) und [`PLCTimeType`](@ref).
-Für sie funktionieren `plc_sizeof(T)`, `decode(T, bytes)` und `encode(x)` ohne Typbeschreibung.
+Julia types with a fixed PLC counterpart: [`PLCPrimitive`](@ref) and [`PLCTimeType`](@ref).
+For these, `plc_sizeof(T)`, `decode(T, bytes)` and `encode(x)` work without a type description.
 """
 const PLCFixed = Union{PLCPrimitive,PLCTimeType}
 
@@ -38,7 +38,7 @@ const PLCFixed = Union{PLCPrimitive,PLCTimeType}
     plc_sizeof(T) -> Int
     plc_sizeof(pt::PLCType) -> Int
 
-Größe des SPS-Datentyps zu `T` bzw. zur Typbeschreibung `pt` in Byte (BOOL belegt 1 Byte).
+Size in bytes of the PLC data type for `T` or for the type description `pt` (BOOL occupies 1 byte).
 """
 plc_sizeof(::Type{T}) where {T<:PLCPrimitive} = sizeof(T)
 
@@ -47,7 +47,7 @@ _utype(::Type{T}) where {T<:PLCPrimitive} =
 
 function _check_size(what, n::Integer, bytes::AbstractVector{UInt8})
     length(bytes) == n || throw(ArgumentError(
-        "decode($what): erwartet $n Byte, erhalten $(length(bytes))"))
+        "decode($what): expected $n bytes, got $(length(bytes))"))
     return nothing
 end
 
@@ -57,28 +57,28 @@ _check_size(::Type{T}, bytes::AbstractVector{UInt8}) where {T} = _check_size(T, 
     decode(T, bytes) -> T
     decode(pt::PLCType, bytes; encoding = :windows1252)
 
-Wandelt die Rohdaten eines SPS-Werts in einen Julia-Wert. `bytes` muss genau
-`plc_sizeof(T)` bzw. `plc_sizeof(pt)` Byte lang sein, sonst `ArgumentError`.
-BOOL: jedes Byte ≠ 0 ist `true`. Das Ergebnis der zweiten Form hat den Typ `juliatype(pt)`;
-`encoding` gilt nur für STRING (siehe [`PLCString`](@ref)).
+Converts the raw data of a PLC value into a Julia value. `bytes` must be exactly
+`plc_sizeof(T)` or `plc_sizeof(pt)` bytes long, otherwise `ArgumentError`.
+BOOL: every byte ≠ 0 is `true`. The result of the second form has type `juliatype(pt)`;
+`encoding` applies only to STRING (see [`PLCString`](@ref)).
 """
 function decode(::Type{T}, bytes::AbstractVector{UInt8}) where {T<:PLCPrimitive}
     _check_size(T, bytes)
     return _from_unsigned(T, _load(_utype(T), bytes, firstindex(bytes)))
 end
 
-# Liest eine vorzeichenlose Zahl (Little-Endian) ab Index `f`, ohne Längenprüfung.
+# Reads an unsigned number (little-endian) starting at index `f`, without a length check.
 @inline function _load(::Type{U}, bytes::AbstractVector{UInt8}, f::Int) where {U<:Unsigned}
     u = zero(U)
-    @inbounds for i in 0:sizeof(U)-1
+    for i in 0:sizeof(U)-1
         u |= U(bytes[f+i]) << (8 * i)
     end
     return u
 end
 
-# Schreibt eine vorzeichenlose Zahl (Little-Endian) ab Index `f`.
+# Writes an unsigned number (little-endian) starting at index `f`.
 @inline function _store!(buf::AbstractVector{UInt8}, f::Int, u::Unsigned)
-    @inbounds for i in 0:sizeof(u)-1
+    for i in 0:sizeof(u)-1
         buf[f+i] = (u >> (8 * i)) % UInt8
     end
     return buf
@@ -91,12 +91,11 @@ _from_unsigned(::Type{T}, u::Unsigned) where {T<:PLCPrimitive} = reinterpret(T, 
     encode(x) -> Vector{UInt8}
     encode(pt::PLCType, x; encoding = :windows1252) -> Vector{UInt8}
 
-Rohdaten (Little-Endian) eines Julia-Werts für die SPS. BOOL wird als 0x00/0x01 kodiert.
-Die erste Form gilt für [`PLCFixed`](@ref)-Werte. Die zweite kodiert `x` passend zur
-Typbeschreibung und konvertiert dabei sinnvoll: Zahlen werden mit `convert` auf den
-SPS-Typ gebracht (außerhalb des Bereichs oder nicht exakt: `InexactError`), Strings
-werden auf Länge und darstellbare Zeichen geprüft (`ArgumentError`), Zeitwerte auf ihren
-Bereich (`ArgumentError`).
+Raw data (little-endian) of a Julia value for the PLC. BOOL is encoded as 0x00/0x01.
+The first form applies to [`PLCFixed`](@ref) values. The second encodes `x` according to the
+type description and converts where reasonable: numbers are brought to the PLC type with
+`convert` (out of range or not exact: `InexactError`), strings are checked for length and
+representable characters (`ArgumentError`), time values for their range (`ArgumentError`).
 """
 function encode(x::PLCPrimitive)
     out = Vector{UInt8}(undef, sizeof(x))
@@ -108,15 +107,15 @@ _to_unsigned(x::Bool) = x ? 0x01 : 0x00
 _to_unsigned(x::PLCPrimitive) = reinterpret(_utype(typeof(x)), x)
 
 # ---------------------------------------------------------------------------
-# Typbeschreibungen
+# Type descriptions
 # ---------------------------------------------------------------------------
 
 """
     PLCType
 
-Beschreibung eines SPS-Datentyps (Größe, Kodierung, zugehöriger Julia-Typ). Untertypen:
+Description of a PLC data type (size, encoding, corresponding Julia type). Subtypes:
 [`PLCPrim`](@ref), [`PLCString`](@ref), [`PLCTime`](@ref), [`PLCArray`](@ref),
-[`PLCRaw`](@ref). Schnittstelle: [`plc_sizeof`](@ref), [`decode`](@ref),
+[`PLCRaw`](@ref). Interface: [`plc_sizeof`](@ref), [`decode`](@ref),
 [`encode`](@ref), [`juliatype`](@ref).
 """
 abstract type PLCType end
@@ -125,7 +124,7 @@ abstract type PLCType end
     PLCPrim{T}()
     PLCPrim(T)
 
-SPS-Grundtyp zum Julia-Typ `T <: PLCPrimitive` (z. B. `PLCPrim(Int16)` für INT).
+PLC primitive type for the Julia type `T <: PLCPrimitive` (e.g. `PLCPrim(Int16)` for INT).
 """
 struct PLCPrim{T<:PLCPrimitive} <: PLCType end
 PLCPrim(::Type{T}) where {T<:PLCPrimitive} = PLCPrim{T}()
@@ -133,21 +132,21 @@ PLCPrim(::Type{T}) where {T<:PLCPrimitive} = PLCPrim{T}()
 """
     PLCString(n; wide = false)
 
-`STRING(n)`: höchstens `n` Byte Text plus Nullbyte, belegt `n + 1` Byte; kodiert als
-Windows-1252 (Standard) oder UTF-8, wählbar über `encoding = :windows1252 | :utf8` bei
+`STRING(n)`: at most `n` bytes of text plus a null byte, occupies `n + 1` bytes; encoded as
+Windows-1252 (default) or UTF-8, selectable via `encoding = :windows1252 | :utf8` in
 `decode`/`encode`.
 
-`wide = true`: `WSTRING(n)`: höchstens `n` UTF-16-Codeeinheiten plus Null-Codeeinheit,
-belegt `2(n + 1)` Byte, UTF-16LE. Zeichen außerhalb der BMP brauchen zwei Codeeinheiten.
+`wide = true`: `WSTRING(n)`: at most `n` UTF-16 code units plus a null code unit,
+occupies `2(n + 1)` bytes, UTF-16LE. Characters outside the BMP need two code units.
 
-Dekodieren liest bis zum ersten Nullbyte (bzw. zur ersten Null-Codeeinheit) und ignoriert
-den Rest. Fehlt die Null, wird der ganze Puffer genommen.
+Decoding reads up to the first null byte (or the first null code unit) and ignores
+the rest. If the null is missing, the whole buffer is used.
 """
 struct PLCString <: PLCType
     n::Int
     wide::Bool
     function PLCString(n::Integer, wide::Bool)
-        0 <= n <= MAX_FRAME_SIZE || throw(ArgumentError("Stringlänge außerhalb des Bereichs: $n"))
+        0 <= n <= MAX_FRAME_SIZE || throw(ArgumentError("string length out of range: $n"))
         return new(Int(n), wide)
     end
 end
@@ -157,14 +156,14 @@ PLCString(n::Integer; wide::Bool = false) = PLCString(n, wide)
     PLCTime{T}()
     PLCTime(T)
 
-SPS-Zeit-Typ zum Julia-Typ `T <: PLCTimeType`:
+PLC time type for the Julia type `T <: PLCTimeType`:
 
-| SPS | Rohdaten | Julia |
+| PLC | Raw data | Julia |
 |---|---|---|
 | TIME | UInt32, ms | `Dates.Millisecond` |
-| TOD / TIME_OF_DAY | UInt32, ms seit Mitternacht | `Dates.Time` |
-| DATE | UInt32, s seit 1970-01-01 (Tagesanfang) | `Dates.Date` |
-| DT / DATE_AND_TIME | UInt32, s seit 1970-01-01 | `Dates.DateTime` |
+| TOD / TIME_OF_DAY | UInt32, ms since midnight | `Dates.Time` |
+| DATE | UInt32, s since 1970-01-01 (start of day) | `Dates.Date` |
+| DT / DATE_AND_TIME | UInt32, s since 1970-01-01 | `Dates.DateTime` |
 | LTIME | UInt64, ns | `Dates.Nanosecond` |
 """
 struct PLCTime{T<:PLCTimeType} <: PLCType end
@@ -174,12 +173,12 @@ PLCTime(::Type{T}) where {T<:PLCTimeType} = PLCTime{T}()
     PLCArray(elem::PLCType, dims; lower = (0, …))
     PLCArray(elem::PLCType, n::Integer; lower = 0)
 
-`ARRAY [lower[1]..lower[1]+dims[1]-1, …] OF elem`. Julia-Wert: `Array{juliatype(elem),N}`
-mit `size == dims`, 1-basiert; Element `a[i, j]` ist das SPS-Element
-`[lower[1]+i-1, lower[2]+j-1]`. Die unteren Grenzen werden nur gespeichert.
+`ARRAY [lower[1]..lower[1]+dims[1]-1, …] OF elem`. Julia value: `Array{juliatype(elem),N}`
+with `size == dims`, 1-based; element `a[i, j]` is the PLC element
+`[lower[1]+i-1, lower[2]+j-1]`. The lower bounds are only stored.
 
-Speicherreihenfolge: In der SPS läuft (wie in C) der letzte Index am schnellsten, in
-Julia der erste; `decode`/`encode` tauschen die Reihenfolge entsprechend.
+Memory order: in the PLC (as in C) the last index varies fastest, in Julia the first;
+`decode`/`encode` swap the order accordingly.
 """
 struct PLCArray{E<:PLCType,N} <: PLCType
     elem::E
@@ -187,10 +186,10 @@ struct PLCArray{E<:PLCType,N} <: PLCType
     lower::NTuple{N,Int}
     function PLCArray(elem::E, dims::NTuple{N,Integer};
                       lower::NTuple{N,Integer} = ntuple(_ -> 0, N)) where {E<:PLCType,N}
-        N >= 1 || throw(ArgumentError("Array braucht mindestens eine Dimension"))
-        all(d -> d >= 1, dims) || throw(ArgumentError("Array-Dimensionen müssen ≥ 1 sein: $dims"))
+        N >= 1 || throw(ArgumentError("array needs at least one dimension"))
+        all(d -> d >= 1, dims) || throw(ArgumentError("array dimensions must be ≥ 1: $dims"))
         total = prod(Int.(dims)) * plc_sizeof(elem)
-        total <= MAX_FRAME_SIZE || throw(ArgumentError("Array zu groß: $total Byte"))
+        total <= MAX_FRAME_SIZE || throw(ArgumentError("array too large: $total bytes"))
         return new{E,N}(elem, Int.(dims), Int.(lower))
     end
 end
@@ -199,13 +198,13 @@ PLCArray(elem::PLCType, n::Integer; lower::Integer = 0) = PLCArray(elem, (n,); l
 """
     PLCRaw(n)
 
-Rohe Bytes fester Größe ↔ `Vector{UInt8}`. Rückfall für Typen, die der Codec nicht
-kennt (Strukturen, Enums, Aliase, Zeiger …).
+Raw bytes of fixed size ↔ `Vector{UInt8}`. Fallback for types the codec does not
+know (structs, enums, aliases, pointers …).
 """
 struct PLCRaw <: PLCType
     n::Int
     function PLCRaw(n::Integer)
-        0 <= n <= MAX_FRAME_SIZE || throw(ArgumentError("Größe außerhalb des Bereichs: $n"))
+        0 <= n <= MAX_FRAME_SIZE || throw(ArgumentError("size out of range: $n"))
         return new(Int(n))
     end
 end
@@ -214,7 +213,7 @@ end
     juliatype(pt::PLCType) -> Type
     juliatype(::Type{<:PLCType}) -> Type
 
-Julia-Typ, den `decode(pt, …)` liefert.
+Julia type returned by `decode(pt, …)`.
 """
 juliatype(pt::PLCType) = juliatype(typeof(pt))
 juliatype(::Type{PLCPrim{T}}) where {T} = T
@@ -226,13 +225,13 @@ juliatype(::Type{PLCArray{E,N}}) where {E,N} = Array{juliatype(E),N}
 """
     plctype(T::Type) -> PLCType
 
-Typbeschreibung für einen Julia-Typ mit fester SPS-Entsprechung ([`PLCFixed`](@ref)),
-z. B. `plctype(Int16) == PLCPrim{Int16}()`. Für andere Typen `ArgumentError`.
+Type description for a Julia type with a fixed PLC counterpart ([`PLCFixed`](@ref)),
+e.g. `plctype(Int16) == PLCPrim{Int16}()`. `ArgumentError` for other types.
 """
 plctype(::Type{T}) where {T<:PLCPrimitive} = PLCPrim{T}()
 plctype(::Type{T}) where {T<:PLCTimeType} = PLCTime{T}()
 plctype(T::Type) = throw(ArgumentError(
-    "$T hat keine feste SPS-Entsprechung; Typbeschreibung (PLCType) angeben"))
+    "$T has no fixed PLC counterpart; specify a type description (PLCType)"))
 
 plc_sizeof(::PLCPrim{T}) where {T} = sizeof(T)
 plc_sizeof(pt::PLCString) = pt.wide ? 2 * (pt.n + 1) : pt.n + 1
@@ -255,12 +254,12 @@ const _ENCODINGS = (:windows1252, :utf8)
 
 function _check_encoding(encoding::Symbol)
     encoding in _ENCODINGS || throw(ArgumentError(
-        "unbekannte Zeichenkodierung $(repr(encoding)); erlaubt: :windows1252, :utf8"))
+        "unknown string encoding $(repr(encoding)); allowed: :windows1252, :utf8"))
     return encoding
 end
 
 # ---------------------------------------------------------------------------
-# decode / encode über Typbeschreibungen
+# decode / encode via type descriptions
 # ---------------------------------------------------------------------------
 
 function decode(pt::PLCType, bytes::AbstractVector{UInt8}; encoding::Symbol = :windows1252)
@@ -274,42 +273,42 @@ function encode(pt::PLCType, x; encoding::Symbol = :windows1252)
     return buf
 end
 
-# Fallback: Wert passt nicht zum Typ.
+# Fallback: value does not match the type.
 _encode!(::Vector{UInt8}, ::Int, pt::PLCType, x, ::Symbol) =
-    throw(ArgumentError("Wert vom Typ $(typeof(x)) lässt sich nicht als $pt kodieren"))
+    throw(ArgumentError("value of type $(typeof(x)) cannot be encoded as $pt"))
 
-# --- Grundtypen ---
+# --- Primitive types ---
 
 _decode(::PLCPrim{T}, bytes, f::Int, ::Symbol) where {T} =
     _from_unsigned(T, _load(_utype(T), bytes, f))
 
 function _encode!(buf::Vector{UInt8}, f::Int, ::PLCPrim{T}, x::Real, ::Symbol) where {T}
-    v = convert(T, x)::T        # InexactError bei Bereichsüberschreitung / nicht exakt
+    v = convert(T, x)::T        # InexactError if out of range / not exact
     _store!(buf, f, _to_unsigned(v))
     return buf
 end
 
-# --- Rohe Bytes ---
+# --- Raw bytes ---
 
 _decode(pt::PLCRaw, bytes, f::Int, ::Symbol) = Vector{UInt8}(bytes[f:f+pt.n-1])
 
 function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCRaw, x::AbstractVector{UInt8}, ::Symbol)
     length(x) == pt.n || throw(ArgumentError(
-        "Rohdaten: erwartet $(pt.n) Byte, erhalten $(length(x))"))
+        "raw data: expected $(pt.n) bytes, got $(length(x))"))
     copyto!(buf, f, x, firstindex(x), pt.n)
     return buf
 end
 
-# Werte mit fester SPS-Entsprechung passender Größe dürfen roh geschrieben werden
-# (z. B. ein Enum oder Alias, den der Codec nur als rohe Bytes kennt).
+# Values with a fixed PLC counterpart of matching size may be written raw
+# (e.g. an enum or alias that the codec only knows as raw bytes).
 function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCRaw, x::PLCFixed, enc::Symbol)
     q = plctype(typeof(x))
     plc_sizeof(q) == pt.n || throw(ArgumentError(
-        "$(typeof(x)) hat $(plc_sizeof(q)) Byte, die Variable aber $(pt.n) Byte"))
+        "$(typeof(x)) has $(plc_sizeof(q)) bytes, but the variable has $(pt.n) bytes"))
     return _encode!(buf, f, q, x, enc)
 end
 
-# --- Zeit ---
+# --- Time ---
 
 const _UNIX_DATE = Date(1970, 1, 1)
 const _UNIX_DATETIME = DateTime(1970, 1, 1)
@@ -319,11 +318,11 @@ _decode(::PLCTime{Millisecond}, bytes, f::Int, ::Symbol) = Millisecond(_load(UIn
 
 function _decode(::PLCTime{Time}, bytes, f::Int, ::Symbol)
     ms = _load(UInt32, bytes, f)
-    ms < _MS_PER_DAY || throw(ArgumentError("TOD-Wert außerhalb eines Tages: $ms ms"))
+    ms < _MS_PER_DAY || throw(ArgumentError("TOD value outside one day: $ms ms"))
     return Time(Nanosecond(Int64(ms) * 1_000_000))
 end
 
-# Anteile unter einem Tag werden abgeschnitten (DATE ist der Tagesanfang).
+# Fractions of a day are truncated (DATE is the start of the day).
 _decode(::PLCTime{Date}, bytes, f::Int, ::Symbol) =
     _UNIX_DATE + Day(div(_load(UInt32, bytes, f), UInt32(86_400)))
 
@@ -332,24 +331,24 @@ _decode(::PLCTime{DateTime}, bytes, f::Int, ::Symbol) =
 
 function _decode(::PLCTime{Nanosecond}, bytes, f::Int, ::Symbol)
     u = _load(UInt64, bytes, f)
-    u <= typemax(Int64) || throw(ArgumentError("LTIME-Wert zu groß für Nanosecond: $u"))
+    u <= typemax(Int64) || throw(ArgumentError("LTIME value too large for Nanosecond: $u"))
     return Nanosecond(Int64(u))
 end
 
 function _time_u32(v::Integer, what::AbstractString)
-    0 <= v <= typemax(UInt32) || throw(ArgumentError("$what außerhalb des Bereichs: $v"))
+    0 <= v <= typemax(UInt32) || throw(ArgumentError("$what out of range: $v"))
     return UInt32(v)
 end
 
 function _encode!(buf::Vector{UInt8}, f::Int, ::PLCTime{Millisecond}, x::Dates.FixedPeriod, ::Symbol)
-    ms = Dates.value(convert(Millisecond, x))    # InexactError, wenn nicht ganzzahlig
+    ms = Dates.value(convert(Millisecond, x))    # InexactError if not a whole number
     _store!(buf, f, _time_u32(ms, "TIME (0 … $(typemax(UInt32)) ms)"))
     return buf
 end
 
 function _encode!(buf::Vector{UInt8}, f::Int, ::PLCTime{Time}, x::Time, ::Symbol)
     ns = Dates.value(x)
-    rem(ns, 1_000_000) == 0 || throw(ArgumentError("TOD hat Auflösung 1 ms: $x"))
+    rem(ns, 1_000_000) == 0 || throw(ArgumentError("TOD has a resolution of 1 ms: $x"))
     _store!(buf, f, UInt32(div(ns, 1_000_000)))
     return buf
 end
@@ -363,7 +362,7 @@ end
 
 function _encode!(buf::Vector{UInt8}, f::Int, ::PLCTime{DateTime}, x::DateTime, ::Symbol)
     ms = Dates.value(x - _UNIX_DATETIME)
-    rem(ms, 1000) == 0 || throw(ArgumentError("DT hat Auflösung 1 s: $x"))
+    rem(ms, 1000) == 0 || throw(ArgumentError("DT has a resolution of 1 s: $x"))
     _store!(buf, f, _time_u32(div(ms, 1000), "DT (1970-01-01T00:00:00 … 2106-02-07T06:28:15): $x,"))
     return buf
 end
@@ -373,20 +372,20 @@ _encode!(buf::Vector{UInt8}, f::Int, pt::PLCTime{DateTime}, x::Date, enc::Symbol
 
 function _encode!(buf::Vector{UInt8}, f::Int, ::PLCTime{Nanosecond}, x::Dates.FixedPeriod, ::Symbol)
     ns = Dates.value(convert(Nanosecond, x))
-    ns >= 0 || throw(ArgumentError("LTIME darf nicht negativ sein: $x"))
+    ns >= 0 || throw(ArgumentError("LTIME must not be negative: $x"))
     _store!(buf, f, UInt64(ns))
     return buf
 end
 
-# Julia-Typ-Ebene für die Zeit-Typen.
+# Julia type level for the time types.
 decode(::Type{T}, bytes::AbstractVector{UInt8}) where {T<:PLCTimeType} = decode(PLCTime{T}(), bytes)
 encode(x::PLCTimeType) = encode(PLCTime{typeof(x)}(), x)
 
 # --- Strings ---
 
-# Windows-1252, Bytes 0x80–0x9F (sonst identisch mit Unicode U+0000–U+00FF). Die fünf
-# in Windows-1252 unbelegten Bytes 0x81, 0x8D, 0x8F, 0x90, 0x9D werden auf die
-# gleichnamigen C1-Steuerzeichen abgebildet (wie bei WHATWG), damit nichts verloren geht.
+# Windows-1252, bytes 0x80–0x9F (otherwise identical to Unicode U+0000–U+00FF). The five
+# bytes 0x81, 0x8D, 0x8F, 0x90, 0x9D, which are undefined in Windows-1252, map to the
+# C1 control characters with the same code (as in WHATWG), so that no byte is lost.
 const _CP1252_HIGH = (
     0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
     0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
@@ -406,24 +405,24 @@ function _cp1252_decode(bytes::AbstractVector{UInt8})
 end
 
 function _cp1252_byte(c::Char)
-    isvalid(c) || throw(ArgumentError("ungültiges Zeichen im String"))
+    isvalid(c) || throw(ArgumentError("invalid character in string"))
     u = UInt32(c)
     (u < 0x80 || 0xa0 <= u <= 0xff) && return UInt8(u)
     b = get(_CP1252_REVERSE, c, nothing)
     b === nothing && throw(ArgumentError(
-        "Zeichen $(repr(c)) (U+$(uppercase(string(u; base = 16, pad = 4)))) ist in Windows-1252 nicht darstellbar"))
+        "character $(repr(c)) (U+$(uppercase(string(u; base = 16, pad = 4)))) cannot be represented in Windows-1252"))
     return b
 end
 
-# Kodierter Text (ohne Nullbyte) eines Strings.
+# Encoded text (without null byte) of a string.
 function _string_bytes(s::AbstractString, encoding::Symbol)
     if encoding === :utf8
-        isvalid(s) || throw(ArgumentError("String ist kein gültiges UTF-8: $(repr(s))"))
+        isvalid(s) || throw(ArgumentError("string is not valid UTF-8: $(repr(s))"))
         b = Vector{UInt8}(codeunits(String(s)))
     else
         b = UInt8[_cp1252_byte(c) for c in s]
     end
-    0x00 in b && throw(ArgumentError("String enthält ein Nullzeichen: $(repr(s))"))
+    0x00 in b && throw(ArgumentError("string contains a null character: $(repr(s))"))
     return b
 end
 
@@ -439,7 +438,7 @@ function _decode(pt::PLCString, bytes, f::Int, encoding::Symbol)
         end
         return transcode(String, units)
     else
-        lastidx = f + pt.n          # Index des letzten Bytes (n + 1 Byte insgesamt)
+        lastidx = f + pt.n          # index of the last byte (n + 1 bytes in total)
         stop = lastidx
         for i in f:lastidx
             if bytes[i] == 0x00
@@ -454,23 +453,23 @@ end
 
 function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCString, x::AbstractString, enc::Symbol)
     if pt.wide
-        isvalid(x) || throw(ArgumentError("String ist kein gültiges UTF-8: $(repr(x))"))
+        isvalid(x) || throw(ArgumentError("string is not valid UTF-8: $(repr(x))"))
         units = transcode(UInt16, String(x))
-        0x0000 in units && throw(ArgumentError("String enthält ein Nullzeichen: $(repr(x))"))
+        0x0000 in units && throw(ArgumentError("string contains a null character: $(repr(x))"))
         length(units) <= pt.n || throw(ArgumentError(
-            "Text passt nicht in WSTRING($(pt.n)): $(length(units)) UTF-16-Codeeinheiten, " *
-            "höchstens $(pt.n) erlaubt: $(repr(x))"))
+            "text does not fit into WSTRING($(pt.n)): $(length(units)) UTF-16 code units, " *
+            "at most $(pt.n) allowed: $(repr(x))"))
         for (i, u) in enumerate(units)
             _store!(buf, f + 2(i - 1), u)
         end
     else
         b = _string_bytes(x, enc)
         length(b) <= pt.n || throw(ArgumentError(
-            "Text passt nicht in STRING($(pt.n)): $(length(b)) Byte ($enc), höchstens " *
-            "$(pt.n) erlaubt: $(repr(x))"))
+            "text does not fit into STRING($(pt.n)): $(length(b)) bytes ($enc), at most " *
+            "$(pt.n) allowed: $(repr(x))"))
         copyto!(buf, f, b, 1, length(b))
     end
-    return buf                  # Rest bleibt null (buf ist mit Nullen vorbelegt)
+    return buf                  # the rest stays zero (buf is pre-filled with zeros)
 end
 
 # --- Arrays ---
@@ -484,15 +483,15 @@ function _decode(pt::PLCArray{E,N}, bytes, f::Int, enc::Symbol) where {E,N}
         flat[i] = _decode(pt.elem, bytes, f + (i - 1) * es, enc)
     end
     N == 1 && return flat
-    # SPS-Reihenfolge (letzter Index am schnellsten) = Julia-Reihenfolge der umgekehrten
-    # Dimensionen; danach die Dimensionen zurücktauschen.
+    # PLC order (last index fastest) = Julia order of the reversed dimensions;
+    # then swap the dimensions back.
     return permutedims(reshape(flat, reverse(pt.dims)), ntuple(i -> N + 1 - i, N))::Array{T,N}
 end
 
 function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCArray{E,N}, x::AbstractArray,
                   enc::Symbol) where {E,N}
     size(x) == pt.dims || (N == 1 && ndims(x) == 1 && length(x) == pt.dims[1]) ||
-        throw(ArgumentError("Array hat Größe $(size(x)), die SPS-Variable $(pt.dims)"))
+        throw(ArgumentError("array has size $(size(x)), the PLC variable $(pt.dims)"))
     xs = N == 1 ? x : permutedims(x, ntuple(i -> N + 1 - i, N))
     es = plc_sizeof(pt.elem)
     for (i, v) in enumerate(xs)
@@ -502,7 +501,7 @@ function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCArray{E,N}, x::AbstractArra
 end
 
 # ---------------------------------------------------------------------------
-# TwinCAT-Typnamen
+# TwinCAT type names
 # ---------------------------------------------------------------------------
 
 const _SIMPLE_TYPES = Dict{String,PLCType}(
@@ -517,15 +516,15 @@ const _SIMPLE_TYPES = Dict{String,PLCType}(
     "LTIME" => PLCTime{Nanosecond}(),
 )
 
-"Länge von `STRING`/`WSTRING` ohne Längenangabe."
+"Length of `STRING`/`WSTRING` without a length specification."
 const DEFAULT_STRING_LENGTH = 80
 
 const _RE_STRING = r"^(W?STRING)\s*(?:[\(\[]\s*([^\)\]]*?)\s*[\)\]])?$"i
 const _RE_ARRAY = r"^ARRAY\s*\[([^\]]*)\]\s*OF\s+(.+)$"is
 const _RE_BOUND = r"^\s*([+-]?\d+)\s*\.\.\s*([+-]?\d+)\s*$"
 
-# Typbeschreibung ohne Größenprüfung; `nothing` für unbekannte Typen. Fehlerhafte
-# Angaben bei bekannten Formen (z. B. Obergrenze < Untergrenze) sind ein ArgumentError.
+# Type description without a size check; `nothing` for unknown types. Invalid
+# specifications in known forms (e.g. upper bound < lower bound) are an ArgumentError.
 function _parse_plctype(typename::AbstractString)
     s = strip(typename)
     simple = get(_SIMPLE_TYPES, uppercase(s), nothing)
@@ -539,7 +538,7 @@ function _parse_plctype(typename::AbstractString)
         else
             v = tryparse(Int, arg)
             (v === nothing || v < 0) && throw(ArgumentError(
-                "ungültige Stringlänge in $(repr(typename))"))
+                "invalid string length in $(repr(typename))"))
             v
         end
         return PLCString(n, wide)
@@ -551,11 +550,11 @@ function _parse_plctype(typename::AbstractString)
         dims = Int[]
         for b in bounds
             bm = match(_RE_BOUND, b)
-            bm === nothing && return nothing     # z. B. symbolische Grenzen: unbekannt
+            bm === nothing && return nothing     # e.g. symbolic bounds: unknown
             lo = parse(Int, bm.captures[1])
             hi = parse(Int, bm.captures[2])
             hi >= lo || throw(ArgumentError(
-                "Array-Obergrenze $hi kleiner als Untergrenze $lo in $(repr(typename))"))
+                "array upper bound $hi smaller than lower bound $lo in $(repr(typename))"))
             push!(lower, lo)
             push!(dims, hi - lo + 1)
         end
@@ -570,20 +569,20 @@ end
 """
     parse_plctype(typename::AbstractString, size::Integer) -> PLCType
 
-Typbeschreibung zu einem TwinCAT-Typnamen, wie ihn die Symbolinformation liefert, z. B.
+Type description for a TwinCAT type name as returned by the symbol information, e.g.
 `"INT"`, `"STRING(80)"`, `"STRING"` (= `STRING(80)`), `"WSTRING(10)"`, `"TIME"`, `"TOD"`,
 `"DATE_AND_TIME"`, `"ARRAY [0..9] OF INT"`, `"ARRAY [1..2,0..3] OF REAL"`,
-`"ARRAY [0..4] OF STRING(20)"`. Groß-/Kleinschreibung und Leerzeichen sind egal.
+`"ARRAY [0..4] OF STRING(20)"`. Case and whitespace do not matter.
 
-Unbekannte Typen (Strukturen, Enums, Aliase, Zeiger, Arrays mit symbolischen Grenzen
-oder unbekanntem Elementtyp) ergeben `PLCRaw(size)`. Für bekannte Typen muss die
-berechnete Größe gleich `size` (der gemeldeten Symbolgröße) sein, sonst `ArgumentError`.
+Unknown types (structs, enums, aliases, pointers, arrays with symbolic bounds
+or an unknown element type) yield `PLCRaw(size)`. For known types the computed size
+must equal `size` (the reported symbol size), otherwise `ArgumentError`.
 """
 function parse_plctype(typename::AbstractString, size::Integer)
-    size >= 0 || throw(ArgumentError("Symbolgröße negativ: $size"))
+    size >= 0 || throw(ArgumentError("negative symbol size: $size"))
     pt = _parse_plctype(typename)
     pt === nothing && return PLCRaw(size)
     plc_sizeof(pt) == size || throw(ArgumentError(
-        "Typ $(repr(String(typename))) hat $(plc_sizeof(pt)) Byte, die SPS meldet $size Byte"))
+        "type $(repr(String(typename))) has $(plc_sizeof(pt)) bytes, the PLC reports $size bytes"))
     return pt
 end

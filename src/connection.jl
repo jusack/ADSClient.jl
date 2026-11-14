@@ -1,4 +1,4 @@
-# ADSConnection: Verbindung zu einem ADS-Gerät (NetId + AMS-Port) über einen Transport.
+# ADSConnection: connection to an ADS device (NetId + AMS port) over a transport.
 
 """
     ADSConnection(netid, port = Ports.PLC_TC3; host, tcp_port = ADS_TCP_PORT, timeout = Second(5),
@@ -11,56 +11,55 @@
                   reconnect_after_timeouts = 3)
     ADSConnection(f, args...; kwargs...)
 
-Verbindung zum ADS-Gerät `netid` (`AmsNetId` oder String) mit AMS-Port `port`.
-`host` (Pflicht) ist der Zielrechner (Name oder IP), `tcp_port` dessen AMS/TCP-Port.
-`timeout` gilt für jede Anfrage (Sekunden als `Real` oder `Dates.FixedPeriod`), siehe
-[`timeout!`](@ref). `string_encoding` (`:windows1252` oder `:utf8`) ist die
-Zeichenkodierung von STRING-Variablen und Symbolnamen; sie muss zur Einstellung der SPS
-passen. `local_netid`, `local_port`, `connect_timeout` und `debug` gehen an
-[`TCPTransport`](@ref). Der erste Verbindungsaufbau geschieht im Konstruktor; scheitert
-er, wirft der Konstruktor (siehe [`isdisconnected`](@ref)).
+Connection to the ADS device `netid` (`AmsNetId` or string) with AMS port `port`.
+`host` (required) is the target machine (name or IP), `tcp_port` its AMS/TCP port.
+`timeout` applies to every request (seconds as `Real` or `Dates.FixedPeriod`), see
+[`timeout!`](@ref). `string_encoding` (`:windows1252` or `:utf8`) is the
+string encoding of STRING variables and symbol names; it must match the setting of the
+PLC. `local_netid`, `local_port`, `connect_timeout` and `debug` are passed to
+[`TCPTransport`](@ref). The first connection is established in the constructor; if that
+fails, the constructor throws (see [`isdisconnected`](@ref)).
 
-Die Verbindung merkt sich Symbolinformationen und Handles für den Zugriff über Namen
-(siehe [`symbolinfo`](@ref), [`ADSSymbol`](@ref)); `close` gibt die Handles frei.
+The connection caches symbol information and handles for access by name
+(see [`symbolinfo`](@ref), [`ADSSymbol`](@ref)); `close` releases the handles.
 
-# Wiederverbinden (`reconnect = true`)
+# Reconnect (`reconnect = true`)
 
-Alle Zugriffe (`state`, `deviceinfo`, `setstate!`, Rohzugriff, Zugriff über Namen,
-Sammelzugriffe, [`SymbolGroup`](@ref)) laufen über denselben Weg und verhalten sich so:
+All accesses (`state`, `deviceinfo`, `setstate!`, raw access, access by name,
+bulk access, [`SymbolGroup`](@ref)) go through the same path and behave as follows:
 
-- Ist die TCP-Verbindung vor dem Senden bereits als getrennt erkannt, wird zuerst neu
-  verbunden und die Anfrage dann normal gesendet. Scheitert der Neuaufbau, wirft der
-  Aufruf einen Fehler mit `isdisconnected(e) == true`.
-- Eine Anfrage, die beim Abbruch **unterwegs** war, wird **nie** wiederholt (ein
-  Schreibzugriff könnte sonst doppelt ausgeführt werden). Sie wirft den Verbindungsfehler
-  (`isdisconnected`); erst der nächste Aufruf verbindet neu. Das gilt einheitlich auch für
-  reine Lesezugriffe und `SymbolGroup`: ein Zyklus schlägt fehl, der nächste funktioniert
-  wieder.
-- `reconnect_delay` (Sekunden oder `Dates.FixedPeriod`, ≥ 0) ist der Mindestabstand zu
-  einem fehlgeschlagenen Verbindungsversuch. Davor wirft ein Aufruf sofort und ohne
-  Netzwerkzugriff einen `isdisconnected`-Fehler. Ein Aufruf dauert so im Fehlerfall
-  höchstens etwa `connect_timeout` (bzw. `timeout` für die Anfrage selbst).
-- Nach `reconnect_after_timeouts` aufeinanderfolgenden Zeitüberschreitungen (0x745) ohne
-  eine einzige Antwort dazwischen gilt die Verbindung als tot (halboffen): Der Transport
-  wird geschlossen, der nächste Aufruf verbindet neu. `0` oder `nothing` schaltet das ab.
-- Nach jedem Neuaufbau werden alle gecachten Handles und Symbolinformationen ohne
-  Freigabe verworfen (sie gehören zur alten Verbindung); `ADSSymbol` und `SymbolGroup`
-  holen sie beim nächsten Zugriff transparent neu. Ein Handle der alten Verbindung wird
-  nie auf der neuen benutzt. Lokale NetId und AMS-Port bleiben gleich (eine aus der
-  lokalen IP abgeleitete NetId wird beim ersten Aufbau festgelegt).
-- Es läuft höchstens ein Verbindungsversuch gleichzeitig; andere Tasks warten darauf.
-  `close` bricht einen laufenden Versuch ab; danach wird nie wieder verbunden.
+- If the TCP connection is already known to be disconnected before sending, it first
+  reconnects and then sends the request normally. If the reconnect fails, the call
+  throws an error with `isdisconnected(e) == true`.
+- A request that was **in flight** when the connection dropped is **never** repeated
+  (a write could otherwise be executed twice). It throws the connection error
+  (`isdisconnected`); only the next call reconnects. This applies uniformly to pure
+  reads and `SymbolGroup` as well: one cycle fails, the next one works again.
+- `reconnect_delay` (seconds or `Dates.FixedPeriod`, ≥ 0) is the minimum interval after
+  a failed connection attempt. Before it has elapsed, a call throws an `isdisconnected`
+  error immediately and without network access. This way a call takes at most about
+  `connect_timeout` in the failure case (or `timeout` for the request itself).
+- After `reconnect_after_timeouts` consecutive timeouts (0x745) without a single
+  response in between, the connection is considered dead (half-open): the transport is
+  closed and the next call reconnects. `0` or `nothing` disables this.
+- After every reconnect, all cached handles and symbol information are discarded without
+  releasing them (they belong to the old connection); `ADSSymbol` and `SymbolGroup`
+  fetch them again transparently on the next access. A handle of the old connection is
+  never used on the new one. The local NetId and AMS port stay the same (a NetId derived
+  from the local IP is fixed on the first connect).
+- At most one connection attempt runs at a time; other tasks wait for it.
+  `close` aborts a running attempt; afterwards it never reconnects.
 
-Diagnose: [`isconnected`](@ref), [`reconnects`](@ref); [`reconnect!`](@ref) erzwingt einen
-Neuaufbau. Mit `reconnect = false` bleibt eine getrennte Verbindung getrennt (jeder
-Zugriff wirft dann `ADSError(0x748)`); `reconnect!` ist trotzdem möglich.
+Diagnostics: [`isconnected`](@ref), [`reconnects`](@ref); [`reconnect!`](@ref) forces a
+reconnect. With `reconnect = false` a disconnected connection stays disconnected (every
+access then throws `ADSError(0x748)`); `reconnect!` is still possible.
 
-Die zweite Form nutzt einen vorhandenen Transport; die Verbindung übernimmt ihn und
-schließt ihn mit `close`. Wiederverbinden ist hier nur mit `transport_factory` möglich,
-einer Funktion ohne Argumente, die einen neuen, verbundenen Transport liefert (und bei
-Misserfolg wirft); sie ist dafür verantwortlich, dieselbe lokale Adresse zu verwenden,
-und ein laufender Aufruf von ihr lässt sich durch `close` nicht abbrechen.
-Die `do`-Block-Form schließt die Verbindung garantiert.
+The second form uses an existing transport; the connection takes ownership of it and
+closes it with `close`. Reconnecting is only possible here with `transport_factory`,
+a function without arguments that returns a new, connected transport (and throws on
+failure); it is responsible for using the same local address, and a running call to it
+cannot be aborted by `close`.
+The `do` block form is guaranteed to close the connection.
 
 ```julia
 ADSConnection("5.12.82.20.1.1", Ports.PLC_TC3; host = "192.168.0.10") do plc
@@ -69,33 +68,33 @@ end
 ```
 """
 mutable struct ADSConnection
-    transport::AbstractTransport   # aktueller Transport (ggf. schon geschlossen)
+    transport::AbstractTransport   # current transport (possibly already closed)
     const target::AmsAddr
-    const lock::ReentrantLock      # schützt die veränderlichen Felder
-    const cond::Threads.Condition  # an `lock` gebunden; meldet das Ende eines Verbindungsversuchs
-    timeout::Float64               # Sekunden
+    const lock::ReentrantLock      # protects the mutable fields
+    const cond::Threads.Condition  # bound to `lock`; signals the end of a connection attempt
+    timeout::Float64               # seconds
     closed::Bool
     const string_encoding::Symbol
-    # Symbol-Cache: normalisierter Name -> Info, Typbeschreibung, ggf. Handle. Jeder Eintrag
-    # mit Handle gehört zur aktuellen Verbindung (`conngen`).
+    # Symbol cache: normalized name -> info, type description, possibly handle. Every entry
+    # with a handle belongs to the current connection (`conngen`).
     const symcache::Dict{String,_SymEntry}
-    # Wird bei jedem erkannten Programmwechsel (0x711), jedem Neuaufbau und bei close erhöht.
+    # Incremented on every detected program change (0x711), every reconnect and on close.
     symgen::Int
-    # Wiederverbinden
+    # Reconnect
     const factory::Union{Nothing,Function}   # (cancel::Union{Nothing,_ConnectCancel}) -> Transport
     const auto_reconnect::Bool
-    const reconnect_delay::Float64           # Sekunden, ≥ 0
-    const reconnect_after_timeouts::Int      # 0 = aus
-    conngen::Int                   # Nummer des aktuellen Transports (steigt bei jedem Neuaufbau)
-    connecting::Bool               # ein Verbindungsversuch läuft
-    cancel::Union{Nothing,_ConnectCancel}    # Abbruch des laufenden Versuchs
-    last_failure::Float64          # time() des letzten fehlgeschlagenen Versuchs
-    last_error::Any                # dessen Fehler (oder nothing)
-    timeouts::Int                  # aufeinanderfolgende 0x745 auf dem aktuellen Transport
-    reconnects::Int                # erfolgreiche Neuaufbauten
+    const reconnect_delay::Float64           # seconds, ≥ 0
+    const reconnect_after_timeouts::Int      # 0 = off
+    conngen::Int                   # number of the current transport (increases on every reconnect)
+    connecting::Bool               # a connection attempt is running
+    cancel::Union{Nothing,_ConnectCancel}    # cancellation of the running attempt
+    last_failure::Float64          # time() of the last failed attempt
+    last_error::Any                # its error (or nothing)
+    timeouts::Int                  # consecutive 0x745 on the current transport
+    reconnects::Int                # successful reconnects
 
-    # Einziger innerer Konstruktor (unterdrückt die Standardkonstruktoren, die sonst mit
-    # der do-Block-Methode mehrdeutig wären). `_factory` ist intern (Form mit `host`).
+    # Only inner constructor (suppresses the default constructors, which would otherwise be
+    # ambiguous with the do-block method). `_factory` is internal (form with `host`).
     function ADSConnection(transport::AbstractTransport, target::AmsAddr;
                            timeout::Union{Real,Dates.FixedPeriod} = Second(5),
                            string_encoding::Symbol = :windows1252,
@@ -107,7 +106,7 @@ mutable struct ADSConnection
         factory = _factory !== nothing ? _factory :
                   transport_factory === nothing ? nothing : (_ -> transport_factory())
         reconnect && factory === nothing && throw(ArgumentError(
-            "reconnect = true braucht `transport_factory` (oder die Form mit `host`)"))
+            "reconnect = true requires `transport_factory` (or the form with `host`)"))
         lk = ReentrantLock()
         return new(transport, target, lk, Threads.Condition(lk), _seconds(timeout), false,
                    _check_encoding(string_encoding), Dict{String,_SymEntry}(), 0,
@@ -117,13 +116,13 @@ mutable struct ADSConnection
     end
 end
 
-# Zeitangabe in Sekunden, 0 erlaubt.
+# Duration in seconds, 0 allowed.
 _seconds0(x::Real) = x == 0 ? 0.0 : _seconds(x)
 _seconds0(p::Dates.FixedPeriod) = Dates.value(convert(Nanosecond, p)) == 0 ? 0.0 : _seconds(p)
 
 function _check_after_timeouts(n)
     n === nothing && return 0
-    n >= 0 || throw(ArgumentError("reconnect_after_timeouts muss ≥ 0 sein: $n"))
+    n >= 0 || throw(ArgumentError("reconnect_after_timeouts must be ≥ 0: $n"))
     return Int(n)
 end
 
@@ -140,13 +139,13 @@ function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Po
                        reconnect_delay::Union{Real,Dates.FixedPeriod} = Second(1),
                        reconnect_after_timeouts::Union{Nothing,Integer} = 3)
     target = AmsAddr(netid isa AmsNetId ? netid : AmsNetId(netid), port)
-    secs = _seconds(timeout)        # vor dem Verbindungsaufbau prüfen
+    secs = _seconds(timeout)        # check before connecting
     _check_encoding(string_encoding)
     delay = _seconds0(reconnect_delay)
     after = _check_after_timeouts(reconnect_after_timeouts)
-    # Lokale Adresse über alle Neuaufbauten gleich: eine abgeleitete NetId wird beim ersten
-    # Aufbau festgehalten. Der Zugriff auf `nid` ist sicher, weil höchstens ein
-    # Verbindungsversuch gleichzeitig läuft.
+    # Local address stays the same across all reconnects: a derived NetId is fixed on the
+    # first connect. Accessing `nid` is safe because at most one connection attempt runs
+    # at a time.
     nid = Ref{Union{Nothing,AmsNetId,AbstractString}}(local_netid)
     factory = function (cancel)
         t = TCPTransport(host, tcp_port; local_netid = nid[], local_port, connect_timeout,
@@ -172,12 +171,11 @@ end
 """
     close(plc::ADSConnection)
 
-Schließt die Verbindung und ihren Transport. Idempotent und aus jeder Task aufrufbar.
-Vorher werden alle gecachten Symbol-Handles freigegeben (best effort mit kurzer
-Zeitgrenze, Fehler werden verschluckt; bei schon getrennter Verbindung ohne
-Netzwerkzugriff). Ein laufender Verbindungsversuch wird abgebrochen; `close` kehrt erst
-zurück, wenn er beendet ist. Danach wird nie wieder verbunden, alle Zugriffe werfen
-`ADSError(0x748)`.
+Closes the connection and its transport. Idempotent and callable from any task.
+Beforehand, all cached symbol handles are released (best effort with a short timeout,
+errors are swallowed; no network access if already disconnected). A running connection
+attempt is aborted; `close` returns only once it has finished. Afterwards it never
+reconnects, and all accesses throw `ADSError(0x748)`.
 """
 function Base.close(plc::ADSConnection)
     handles, wasclosed, secs, t, gen, cancel = lock(plc.lock) do
@@ -194,7 +192,7 @@ function Base.close(plc::ADSConnection)
                          check_closed = false, conngen = gen)
     end
     close(t)
-    # Ein laufender Verbindungsversuch verwirft seinen Transport selbst (siehe _connect!).
+    # A running connection attempt discards its transport itself (see _connect!).
     lock(plc.lock) do
         while plc.connecting
             wait(plc.cond)
@@ -206,10 +204,10 @@ end
 """
     isopen(plc::ADSConnection) -> Bool
 
-`true`, solange die Verbindung nicht mit `close` geschlossen wurde und benutzbar ist:
-mit `reconnect = true` auch dann, wenn die TCP-Verbindung gerade getrennt ist (der
-nächste Zugriff verbindet neu), sonst nur, solange der Transport offen ist. Ob die
-TCP-Verbindung gerade steht, sagt [`isconnected`](@ref).
+`true` as long as the connection has not been closed with `close` and is usable:
+with `reconnect = true` also while the TCP connection is currently disconnected (the
+next access reconnects), otherwise only while the transport is open. Whether the TCP
+connection is currently up is reported by [`isconnected`](@ref).
 """
 function Base.isopen(plc::ADSConnection)
     closed, auto, t = @lock plc.lock (plc.closed, plc.auto_reconnect, plc.transport)
@@ -219,7 +217,7 @@ end
 """
     isconnected(plc::ADSConnection) -> Bool
 
-`true`, wenn die Verbindung nicht geschlossen ist und ihr Transport gerade offen ist.
+`true` if the connection is not closed and its transport is currently open.
 """
 function isconnected(plc::ADSConnection)
     closed, t = @lock plc.lock (plc.closed, plc.transport)
@@ -229,19 +227,19 @@ end
 """
     reconnects(plc::ADSConnection) -> Int
 
-Anzahl der erfolgreichen Neuaufbauten der TCP-Verbindung seit dem Öffnen (Diagnose).
+Number of successful reconnects of the TCP connection since opening (diagnostics).
 """
 reconnects(plc::ADSConnection) = @lock plc.lock plc.reconnects
 
 """
     reconnect!(plc::ADSConnection) -> plc
 
-Baut die TCP-Verbindung sofort neu auf, auch mit `reconnect = false` und ohne Rücksicht
-auf `reconnect_delay`: Der bisherige Transport wird geschlossen (dort laufende Anfragen
-enden mit `ADSError(0x748)`), Handles werden ohne Freigabe verworfen. Läuft gerade ein
-anderer Versuch, wird dessen Ergebnis abgewartet und bei Erfolg übernommen. Scheitert
-der Aufbau, wirft `reconnect!` einen Fehler mit `isdisconnected(e) == true`. Ohne
-Möglichkeit zum Neuaufbau (Transport ohne `transport_factory`): `ArgumentError`.
+Reconnects the TCP connection immediately, even with `reconnect = false` and regardless
+of `reconnect_delay`: the previous transport is closed (requests running there end with
+`ADSError(0x748)`), handles are discarded without releasing them. If another attempt is
+currently running, its result is awaited and adopted on success. If the reconnect fails,
+`reconnect!` throws an error with `isdisconnected(e) == true`. Without a way to
+reconnect (transport without `transport_factory`): `ArgumentError`.
 """
 function reconnect!(plc::ADSConnection)
     _acquire!(plc, "reconnect! $(plc.target)"; force = true)
@@ -251,15 +249,15 @@ end
 """
     timeout(plc) -> Dates.Millisecond
 
-Zeitgrenze für jede einzelne Anfrage dieser Verbindung.
+Timeout for every single request of this connection.
 """
 timeout(plc::ADSConnection) = Millisecond(round(Int, (@lock plc.lock plc.timeout) * 1000))
 
 """
     timeout!(plc, t) -> plc
 
-Setzt die Zeitgrenze je Anfrage: `t` in Sekunden (`Real`) oder als `Dates.FixedPeriod`
-(z. B. `Second(2)`, `Millisecond(500)`); muss > 0 sein.
+Sets the per-request timeout: `t` in seconds (`Real`) or as a `Dates.FixedPeriod`
+(e.g. `Second(2)`, `Millisecond(500)`); must be > 0.
 """
 function timeout!(plc::ADSConnection, t::Union{Real,Dates.FixedPeriod})
     s = _seconds(t)
@@ -269,45 +267,45 @@ end
 
 function Base.show(io::IO, plc::ADSConnection)
     closed, auto, t = @lock plc.lock (plc.closed, plc.auto_reconnect, plc.transport)
-    st = closed ? "closed" : isopen(t) ? "open" : auto ? "open, getrennt" : "closed"
+    st = closed ? "closed" : isopen(t) ? "open" : auto ? "open, disconnected" : "closed"
     print(io, "ADSConnection(", plc.target, ", ", st, ')')
 end
 
 # ---------------------------------------------------------------------------
-# Zentraler Anfrageweg und Wiederverbinden
+# Central request path and reconnect
 # ---------------------------------------------------------------------------
 
-_closed_conn_error(context) = ADSError(_CONN_LOST, _ctx(context, "Verbindung geschlossen"))
+_closed_conn_error(context) = ADSError(_CONN_LOST, _ctx(context, "connection closed"))
 
-# Fehler eines gescheiterten Verbindungsaufbaus als `isdisconnected`-Fehler.
+# Error of a failed connection attempt as an `isdisconnected` error.
 function _as_disconnected(err, context)
     if err isa ADSError && isdisconnected(err)
         return ADSError(err.code, _ctx(context, err.context))
     end
-    return ADSError(_NOT_CONNECTED, _ctx(context, "Verbindungsaufbau fehlgeschlagen: " *
+    return ADSError(_NOT_CONNECTED, _ctx(context, "connection attempt failed: " *
                                                   sprint(showerror, err)))
 end
 
-# Fehler, wenn der letzte Verbindungsversuch weniger als `reconnect_delay` zurückliegt
-# (unter plc.lock aufrufen). Code wie beim letzten Versuch (z. B. 0x274D).
+# Error when the last connection attempt was less than `reconnect_delay` ago
+# (call under plc.lock). Same code as the last attempt (e.g. 0x274D).
 function _blocked_error(plc::ADSConnection, context, since::Float64)
     e = plc.last_error
     code = e isa ADSError && isdisconnected(e) ? e.code : _CONN_LOST
     why = e isa ADSError ? string(" (", e.context, ")") : ""
     rest = round(plc.reconnect_delay - since; digits = 2)
-    return ADSError(code, _ctx(context, string("nicht verbunden; letzter Verbindungsversuch vor ",
-                                               round(since; digits = 2), " s fehlgeschlagen", why,
-                                               "; nächster Versuch frühestens in ", rest, " s")))
+    return ADSError(code, _ctx(context, string("not connected; last connection attempt failed ",
+                                               round(since; digits = 2), " s ago", why,
+                                               "; next attempt in ", rest, " s at the earliest")))
 end
 
-# Liefert `(transport, timeout, conngen)` für eine Anfrage und verbindet bei Bedarf neu.
-# - `conngen !== nothing`: Anfrage an die Verbindung mit dieser Nummer gebunden (sie
-#   benutzt Handles); ist inzwischen neu verbunden worden, folgt sofort ein
-#   `isdisconnected`-Fehler, es wird nicht neu verbunden.
-# - `check_closed = false` nur für `close` (Freigabe der Handles).
-# - `force = true`: Neuaufbau erzwingen (`reconnect!`).
-# Netzwerk und Verbindungsaufbau laufen nie unter plc.lock; Sperrreihenfolge immer
-# plc.lock -> Transport-Lock (über `isopen(t)`), nie umgekehrt.
+# Returns `(transport, timeout, conngen)` for a request and reconnects if needed.
+# - `conngen !== nothing`: request bound to the connection with this number (it uses
+#   handles); if a reconnect has happened in the meantime, an `isdisconnected` error
+#   follows immediately, and no reconnect is made.
+# - `check_closed = false` only for `close` (releasing the handles).
+# - `force = true`: force a reconnect (`reconnect!`).
+# Network access and connecting never run under plc.lock; lock order is always
+# plc.lock -> transport lock (via `isopen(t)`), never the reverse.
 function _acquire!(plc::ADSConnection, context::AbstractString;
                    check_closed::Bool = true, conngen::Union{Nothing,Int} = nothing,
                    force::Bool = false)
@@ -320,14 +318,14 @@ function _acquire!(plc::ADSConnection, context::AbstractString;
             t = plc.transport
             if conngen !== nothing
                 conngen == plc.conngen || throw(ADSError(_CONN_LOST, _ctx(context,
-                    "Verbindung wurde inzwischen neu aufgebaut (Handle der alten Verbindung)")))
+                    "connection was re-established in the meantime (handle of the old connection)")))
                 return t, plc.timeout, plc.conngen
             end
             if !force && (plc.closed || !plc.auto_reconnect || isopen(t))
                 return t, plc.timeout, plc.conngen
             end
             plc.factory === nothing && throw(ArgumentError(
-                "Diese Verbindung kann nicht neu aufbauen (Transport ohne `transport_factory`)"))
+                "this connection cannot reconnect (transport without `transport_factory`)"))
             if plc.connecting
                 wait(plc.cond)
                 waited = true
@@ -351,10 +349,10 @@ function _acquire!(plc::ADSConnection, context::AbstractString;
     return @lock plc.lock (newt, plc.timeout, plc.conngen)
 end
 
-# Führt einen Verbindungsversuch aus (plc.connecting ist gesetzt). Bei Erfolg wird der
-# neue Transport eingesetzt, der Symbol-Cache ohne Freigabe verworfen und `symgen`
-# erhöht. Wurde die Verbindung inzwischen geschlossen, wird der neue Transport sofort
-# wieder geschlossen, bevor `connecting` zurückgesetzt wird (darauf wartet `close`).
+# Performs a connection attempt (plc.connecting is set). On success the new transport is
+# installed, the symbol cache is discarded without releasing and `symgen` is incremented.
+# If the connection has been closed in the meantime, the new transport is closed again
+# immediately, before `connecting` is reset (which `close` waits for).
 function _connect!(plc::ADSConnection, old::AbstractTransport, cancel::_ConnectCancel,
                    context::AbstractString)
     newt = nothing
@@ -403,14 +401,14 @@ function _connect!(plc::ADSConnection, old::AbstractTransport, cancel::_ConnectC
     return newt
 end
 
-# Schließt einen Transport mit Begründung (für die Fehlermeldungen wartender Anfragen).
+# Closes a transport with a reason (for the error messages of waiting requests).
 _abort!(t::AbstractTransport, ::AbstractString) = close(t)
 function _abort!(t::TCPTransport, reason::AbstractString)
     _shutdown!(t, reason)
     close(t)
 end
 
-# Antwort erhalten (auch eine Fehlerantwort): Zähler der Zeitüberschreitungen zurücksetzen.
+# Response received (including an error response): reset the timeout counter.
 function _note_response!(plc::ADSConnection, t::AbstractTransport)
     lock(plc.lock) do
         plc.transport === t && (plc.timeouts = 0)
@@ -418,7 +416,7 @@ function _note_response!(plc::ADSConnection, t::AbstractTransport)
     return nothing
 end
 
-# Zeitüberschreitung (0x745): nach `reconnect_after_timeouts` in Folge Transport schließen.
+# Timeout (0x745): close the transport after `reconnect_after_timeouts` in a row.
 function _note_timeout!(plc::ADSConnection, t::AbstractTransport)
     n = plc.reconnect_after_timeouts
     (n > 0 && plc.auto_reconnect) || return nothing
@@ -429,13 +427,13 @@ function _note_timeout!(plc::ADSConnection, t::AbstractTransport)
         plc.timeouts = 0
         true
     end
-    doclose && _abort!(t, "$n Zeitüberschreitungen in Folge ohne Antwort (Verbindung halboffen?)")
+    doclose && _abort!(t, "$n consecutive timeouts without a response (connection half-open?)")
     return nothing
 end
 
-# Eine Anfrage über den Transport, mit Zeitgrenze der Verbindung und Kontext für Fehler.
-# `timeout = nothing`: Zeitgrenze der Verbindung. `conngen`, `check_closed`: siehe `_acquire!`.
-# Wird nie wiederholt: eine unterwegs abgebrochene Anfrage wirft den Verbindungsfehler.
+# One request over the transport, with the connection's timeout and context for errors.
+# `timeout = nothing`: timeout of the connection. `conngen`, `check_closed`: see `_acquire!`.
+# Never repeated: a request aborted in flight throws the connection error.
 function _request(plc::ADSConnection, cmd::UInt16, payload::AbstractVector{UInt8},
                   context::AbstractString; timeout::Union{Nothing,Float64} = nothing,
                   check_closed::Bool = true, conngen::Union{Nothing,Int} = nothing)
@@ -457,15 +455,15 @@ function _request(plc::ADSConnection, cmd::UInt16, payload::AbstractVector{UInt8
     end
 end
 
-# Stellt sicher, dass ein Transport steht (verbindet ggf. neu); liefert die Nummer der
-# aktuellen Verbindung. Vor jedem Lesen des Symbol-Caches aufrufen, damit ein fälliger
-# Neuaufbau den Cache leert, bevor daraus gelesen wird.
+# Ensures that a transport is up (reconnects if needed); returns the number of the
+# current connection. Call before every read of the symbol cache, so that a pending
+# reconnect clears the cache before it is read.
 _ensure_connected(plc::ADSConnection, context::AbstractString) = _acquire!(plc, context)[3]
 
 """
     state(plc) -> (ads::AdsState, device::UInt16)
 
-Liest ADS-Zustand und Gerätezustand, z. B. `(ads = ADSSTATE_RUN, device = 0x0000)`.
+Reads the ADS state and device state, e.g. `(ads = ADSSTATE_RUN, device = 0x0000)`.
 """
 function state(plc::ADSConnection)
     ctx = "state $(plc.target)"
@@ -478,7 +476,7 @@ end
 """
     deviceinfo(plc) -> DeviceInfo
 
-Liest Gerätename und Version (ReadDeviceInfo).
+Reads the device name and version (ReadDeviceInfo).
 """
 function deviceinfo(plc::ADSConnection)
     ctx = "deviceinfo $(plc.target)"
@@ -491,7 +489,7 @@ end
 """
     setstate!(plc, ads::Union{AdsState,Integer}; device = 0, data = UInt8[]) -> plc
 
-Setzt ADS- und Gerätezustand (WriteControl), z. B. `setstate!(plc, ADSSTATE_STOP)`.
+Sets the ADS and device state (WriteControl), e.g. `setstate!(plc, ADSSTATE_STOP)`.
 """
 function setstate!(plc::ADSConnection, ads::Union{AdsState,Integer}; device::Integer = 0,
                    data::AbstractVector{UInt8} = UInt8[])

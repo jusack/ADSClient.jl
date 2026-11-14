@@ -1,15 +1,15 @@
-# Hinweise zu Drittquellen
+# Third-Party Notices
 
-BeckhoffADS.jl ist kein Produkt der Beckhoff Automation GmbH & Co. KG.
-„Beckhoff", „TwinCAT" und „ADS" sind Marken bzw. Produktnamen ihrer Inhaber.
+BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
+"Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
 
-## Beckhoff ADS-Bibliothek
+## Beckhoff ADS library
 
-Quelle: <https://github.com/Beckhoff/ADS>
+Source: <https://github.com/Beckhoff/ADS>
 
-Konstanten (IndexGroups, Fehlercodes, Zustände, Ports) und Teile der Protokolllogik
-orientieren sich an dieser Bibliothek. Dateien mit daraus übertragener Logik tragen
-einen entsprechenden Vermerk im Dateikopf.
+Constants (index groups, error codes, states, ports) and parts of the protocol logic
+follow this library. Files containing logic derived from it carry a corresponding
+note in their file header.
 
 ```
 The MIT License (MIT)
@@ -37,5 +37,5 @@ SOFTWARE.
 
 ## Beckhoff Infosys
 
-Aus der Dokumentation wurden ausschließlich Schnittstellen-Fakten übernommen
-(Nummern, Bezeichner, Feldlängen). Beschreibungstexte sind selbst formuliert.
+Only interface facts (numbers, identifiers, field lengths) were taken from the
+documentation. All descriptive texts are original.

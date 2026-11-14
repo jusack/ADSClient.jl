@@ -1,8 +1,8 @@
-# ADS-Testgerät über AMS/TCP für die Tests (nicht Teil des Pakets).
+# ADS test device over AMS/TCP for the tests (not part of the package).
 #
-# Benutzt die Kodierfunktionen aus BeckhoffADS (protocol.jl), lauscht immer auf
-# 127.0.0.1 mit einem vom Betriebssystem vergebenen Port und bedient mehrere Clients
-# gleichzeitig. Fehlerinjektion für Robustheitstests über Felder und Funktionen.
+# Uses the encoding functions from BeckhoffADS (protocol.jl), always listens on
+# 127.0.0.1 on a port assigned by the operating system and serves several clients
+# at the same time. Fault injection for robustness tests via fields and functions.
 
 module MockServer
 
@@ -26,7 +26,7 @@ using BeckhoffADS: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tc
                    ADSIGRP_SUMUP_READ, ADSIGRP_SUMUP_WRITE, ADSIGRP_SUMUP_READWRITE,
                    SymbolInfo, encode_symbol_entry
 
-# ADS-Rückgabecodes (Nummern aus src/errors.jl)
+# ADS return codes (numbers from src/errors.jl)
 const ERR_TARGETPORTNOTFOUND = 0x0006
 const ERR_TARGETMACHINENOTFOUND = 0x0007
 const ERR_UNKNOWNCMDID = 0x0008
@@ -38,18 +38,18 @@ const ADSERR_DEVICE_INVALIDPARM = 0x070B
 const ADSERR_DEVICE_SYMBOLNOTFOUND = 0x0710
 const ADSERR_DEVICE_SYMBOLVERSIONINVALID = 0x0711
 
-"IndexGroup, unter der der Mockserver die Daten seiner Symbole ablegt (frei gewählt)."
+"IndexGroup under which the mock server stores the data of its symbols (arbitrary choice)."
 const SYMBOL_AREA = UInt32(0x4040)
 
-# Alle Sum-Kommando-Gruppen; als Unterkommando abgelehnt (keine Verschachtelung).
+# All sum command groups; rejected as sub-commands (no nesting).
 const SUM_GROUPS = UInt32(0xF080):UInt32(0xF086)
 
-"Obergrenze für eingehende Pakete am Mockserver."
+"Upper limit for incoming packets at the mock server."
 const SERVER_MAX_FRAME = 1024 * 1024
 
 """
-Benannte Variable in der Symboltabelle des Mockservers. Die Daten liegen zusätzlich unter
-`SYMBOL_AREA` ab `offset` (lesbar und schreibbar über Read/Write).
+Named variable in the mock server's symbol table. The data is also available under
+`SYMBOL_AREA` starting at `offset` (readable and writable via Read/Write).
 """
 mutable struct MockSymbol
     name::String
@@ -64,22 +64,22 @@ end
 """
     Server
 
-Laufender Mockserver. Veränderbare Felder zur Fehlerinjektion:
+Running mock server. Mutable fields for fault injection:
 
-- `delay::Float64`: Antwortverzögerung in Sekunden (0 = sofort)
-- `drop_responses::Bool`: Antworten gar nicht senden
-- `fragment::Int`: Antworten in Stücken dieser Größe senden (0 = aus), mit
-  `fragment_pause` Sekunden Pause zwischen den Stücken (0: nur `yield()`)
-- `max_sum_entries::Int`: mehr Unterkommandos lehnt ein Sum-Kommando ab (0x70B)
-- `readwrite_hook`: `nothing` oder `f(group, offset, result, data) -> (result, data)`;
-  verändert jede ReadWrite-Antwort (z. B. kaputte Sum-Antworten)
-- `info_extra::Vector{UInt8}`: Zusatzbytes am Ende jedes `AdsSymbolEntry`
-- `accept_close::Bool`: neue Verbindungen sofort nach dem Annehmen schließen
-- kaputte Antworten: siehe [`inject!`](@ref); „schwarzes Loch" (nimmt an, antwortet nie):
+- `delay::Float64`: response delay in seconds (0 = immediate)
+- `drop_responses::Bool`: do not send responses at all
+- `fragment::Int`: send responses in pieces of this size (0 = off), with
+  `fragment_pause` seconds between the pieces (0: only `yield()`)
+- `max_sum_entries::Int`: a sum command with more sub-commands is rejected (0x70B)
+- `readwrite_hook`: `nothing` or `f(group, offset, result, data) -> (result, data)`;
+  modifies every ReadWrite response (e.g. broken sum responses)
+- `info_extra::Vector{UInt8}`: extra bytes at the end of every `AdsSymbolEntry`
+- `accept_close::Bool`: close new connections immediately after accepting them
+- broken responses: see [`inject!`](@ref); "black hole" (accepts, never responds):
   `drop_responses = true`
 
-Zähler und Mitschnitt: `request_count`, `accept_count`, `frames` (die letzten
-`max_frames` empfangenen rohen Frames, einschließlich AMS/TCP-Kopf).
+Counters and capture: `request_count`, `accept_count`, `frames` (the last
+`max_frames` received raw frames, including the AMS/TCP header).
 """
 mutable struct Server
     netid::AmsNetId
@@ -103,7 +103,7 @@ mutable struct Server
     accept_task::Union{Task,Nothing}
     running::Bool
     closed::Bool
-    # Fehlerinjektion
+    # Fault injection
     delay::Float64
     drop_responses::Bool
     fragment::Int
@@ -116,21 +116,21 @@ mutable struct Server
     fault_n::Int
     fault_arg::Any
     held::Union{Nothing,Tuple{TCPSocket,Vector{UInt8}}}
-    # Beobachtung
+    # Observation
     accept_count::Int
     request_count::Int
     frames::Vector{Vector{UInt8}}
     max_frames::Int
 end
 
-"Erster vergebener Symbol-Handle (minus 1); nach `restart!` beginnt die Zählung neu."
+"First assigned symbol handle (minus 1); `restart!` starts counting from here again."
 const FIRST_HANDLE = UInt32(0x10000000)
 
 """
     MockServer.start(; netid = netid"5.1.2.3.1.1", port = 851, devicename = "MockPLC",
                      version = v"3.1.4024", memsize = 65536, tcp_port = 0) -> Server
 
-Startet den Server auf 127.0.0.1, mit `tcp_port = 0` auf einem freien Port
+Starts the server on 127.0.0.1; with `tcp_port = 0` on a free port
 (`server.tcp_port`).
 """
 function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
@@ -152,9 +152,9 @@ end
 """
     stop!(server)
 
-Hält den Server an wie einen abgeschalteten Rechner: Listener schließen (der Port wird
-sofort frei, Verbindungsversuche werden abgelehnt), alle Client-Verbindungen trennen,
-auf das Ende aller Tasks warten. Symbole und Speicher bleiben erhalten. Idempotent.
+Stops the server like a computer that has been switched off: closes the listener (the port
+is free immediately, connection attempts are refused), disconnects all clients and waits
+for all tasks to finish. Symbols and memory are kept. Idempotent.
 """
 function stop!(s::Server)
     tasks = lock(s.lock) do
@@ -184,13 +184,13 @@ end
 """
     restart!(server; reset_handles = true)
 
-Simuliert einen Neustart der Steuerung auf demselben TCP-Port: [`stop!`](@ref) (falls
-noch nicht geschehen), dann wieder lauschen. Mit `reset_handles` sind alle Handles
-vergessen und die Handle-Nummern beginnen von vorn (eine alte Nummer kann also auf ein
-anderes Symbol zeigen). Symbole, Werte und Symbolversion bleiben.
+Simulates a restart of the controller on the same TCP port: [`stop!`](@ref) (unless
+already stopped), then listen again. With `reset_handles`, all handles are forgotten and
+handle numbers start over (so an old number can point to a different symbol). Symbols,
+values and the symbol version are kept.
 """
 function restart!(s::Server; reset_handles::Bool = true)
-    s.closed && throw(ArgumentError("Server ist geschlossen"))
+    s.closed && throw(ArgumentError("server is closed"))
     stop!(s)
     if reset_handles
         lock(s.lock) do
@@ -211,22 +211,22 @@ end
 """
     inject!(server, fault::Symbol; n = 1, arg = 0)
 
-Verfälscht die nächsten `n` Antworten (`n = -1`: alle; `fault = :none` schaltet ab):
+Corrupts the next `n` responses (`n = -1`: all; `fault = :none` switches off):
 
-- `:cut`: nur die ersten `arg` Byte senden, dann die Verbindung schließen
-- `:glue`: Antwort zurückhalten und mit der nächsten Antwort derselben Verbindung in
-  einem einzigen `write` senden
-- `:duplicate`: Antwort zweimal senden
-- `:tcp_length`: Längenfeld im AMS/TCP-Kopf auf `arg` setzen (`arg` Zahl oder Funktion
-  alter Wert -> neuer Wert)
-- `:ams_length`: Längenfeld im AMS-Kopf ebenso
-- `:reserved`: reservierte Bytes im AMS/TCP-Kopf ≠ 0
-- `:invoke`: Invoke-Id um `arg` verschieben (`arg = 0`: um 1000)
-- `:target`: Antwort an eine fremde Zieladresse (NetId verändert)
+- `:cut`: send only the first `arg` bytes, then close the connection
+- `:glue`: hold back the response and send it together with the next response on the
+  same connection in a single `write`
+- `:duplicate`: send the response twice
+- `:tcp_length`: set the length field in the AMS/TCP header to `arg` (`arg` a number or a
+  function old value -> new value)
+- `:ams_length`: the same for the length field in the AMS header
+- `:reserved`: reserved bytes in the AMS/TCP header ≠ 0
+- `:invoke`: shift the invoke id by `arg` (`arg = 0`: by 1000)
+- `:target`: response to a foreign target address (NetId modified)
 """
 function inject!(s::Server, fault::Symbol; n::Integer = 1, arg = 0)
     fault in (:none, :cut, :glue, :duplicate, :tcp_length, :ams_length, :reserved, :invoke,
-              :target) || throw(ArgumentError("unbekannte Störung $fault"))
+              :target) || throw(ArgumentError("unknown fault $fault"))
     lock(s.lock) do
         s.fault = fault
         s.fault_n = fault === :none ? 0 : n
@@ -243,8 +243,8 @@ end
 """
     close(server)
 
-Beendet den Server endgültig: Listener (Port sofort frei), alle Client-Verbindungen und
-deren Tasks. Idempotent.
+Shuts the server down permanently: the listener (port free immediately), all client
+connections and their tasks. Idempotent.
 """
 function Base.close(s::Server)
     @lock s.lock s.closed = true
@@ -255,7 +255,7 @@ end
 """
     disconnect_clients!(server)
 
-Trennt alle Client-Verbindungen hart; der Server nimmt weiter neue Verbindungen an.
+Disconnects all clients abruptly; the server keeps accepting new connections.
 """
 function disconnect_clients!(s::Server)
     socks = lock(s.lock) do
@@ -275,7 +275,7 @@ end
 """
     send_raw!(server, bytes)
 
-Schickt `bytes` unverändert an alle verbundenen Clients.
+Sends `bytes` unchanged to all connected clients.
 """
 function send_raw!(s::Server, bytes::AbstractVector{UInt8})
     socks = @lock s.lock copy(s.clients)
@@ -292,13 +292,13 @@ end
     add_symbol!(server, name, typename, size; value = zeros(UInt8, size), comment = "",
                 datatype = 0, flags = 0)
 
-Legt eine benannte Variable an (Name ohne Beachtung der Groß-/Kleinschreibung) bzw.
-ersetzt sie (neuer Speicherplatz; vorhandene Handles zeigen weiter auf die alte).
+Adds a named variable (the name is case-insensitive) or replaces it (new memory
+location; existing handles keep pointing to the old one).
 """
 function add_symbol!(s::Server, name::AbstractString, typename::AbstractString, size::Integer;
                      value::AbstractVector{UInt8} = zeros(UInt8, size),
                      comment::AbstractString = "", datatype::Integer = 0, flags::Integer = 0)
-    length(value) == size || throw(ArgumentError("value hat $(length(value)) statt $size Byte"))
+    length(value) == size || throw(ArgumentError("value has $(length(value)) bytes instead of $size"))
     lock(s.lock) do
         off = s.next_symoffset
         step = max(Int(size), 1)
@@ -313,13 +313,13 @@ end
 """
     add_typed_symbol!(server, name, typename, value; encoding = :windows1252, comment = "")
 
-Bequeme Variante: Größe und Bytes aus dem Codec des Pakets (`typename` muss ein Typ
-sein, den der Codec kennt).
+Convenience variant: size and bytes come from the package's codec (`typename` must be a
+type that the codec knows).
 """
 function add_typed_symbol!(s::Server, name::AbstractString, typename::AbstractString, value;
                            encoding::Symbol = :windows1252, comment::AbstractString = "")
     pt = BeckhoffADS._parse_plctype(typename)
-    pt === nothing && throw(ArgumentError("Typ $typename kennt der Codec nicht"))
+    pt === nothing && throw(ArgumentError("the codec does not know the type $typename"))
     bytes = BeckhoffADS.encode(pt, value; encoding)
     return add_symbol!(s, name, typename, length(bytes); value = bytes, comment)
 end
@@ -327,12 +327,12 @@ end
 """
     set_symbol_value!(server, name, bytes)
 
-Setzt den Speicherinhalt einer Variablen (rohe Bytes, Länge muss passen).
+Sets the memory content of a variable (raw bytes; the length must match).
 """
 function set_symbol_value!(s::Server, name::AbstractString, bytes::AbstractVector{UInt8})
     lock(s.lock) do
         sym = s.symbols[lowercase(name)]
-        length(bytes) == length(sym.data) || throw(ArgumentError("falsche Länge"))
+        length(bytes) == length(sym.data) || throw(ArgumentError("wrong length"))
         copyto!(sym.data, bytes)
     end
     return nothing
@@ -341,7 +341,7 @@ end
 """
     set_value!(server, name, value; encoding = :windows1252)
 
-Setzt den Wert einer Variablen über den Codec des Pakets.
+Sets the value of a variable via the package's codec.
 """
 function set_value!(s::Server, name::AbstractString, value; encoding::Symbol = :windows1252)
     tn = @lock s.lock s.symbols[lowercase(name)].typename
@@ -352,7 +352,7 @@ end
 """
     get_value(server, name; encoding = :windows1252)
 
-Wert einer Variablen über den Codec des Pakets.
+Value of a variable via the package's codec.
 """
 function get_value(s::Server, name::AbstractString; encoding::Symbol = :windows1252)
     tn, data = lock(s.lock) do
@@ -365,8 +365,8 @@ end
 """
     remove_symbol!(server, name)
 
-Entfernt eine Variable aus der Symboltabelle (vorhandene Handles bleiben gültig, bis
-`bump_symbol_version!` sie ungültig macht).
+Removes a variable from the symbol table (existing handles stay valid until
+`bump_symbol_version!` invalidates them).
 """
 function remove_symbol!(s::Server, name::AbstractString)
     @lock s.lock delete!(s.symbols, lowercase(name))
@@ -376,8 +376,8 @@ end
 """
     bump_symbol_version!(server)
 
-Simuliert ein neu geladenes SPS-Programm: die Symbolversion steigt, alle bisherigen
-Handles werden ungültig (Zugriffe darauf liefern 0x711), neue Handles funktionieren.
+Simulates a newly loaded PLC program: the symbol version increases, all existing handles
+become invalid (accesses to them return 0x711), new handles work.
 """
 function bump_symbol_version!(s::Server)
     lock(s.lock) do
@@ -391,21 +391,21 @@ end
 """
     symbol_value(server, name) -> Vector{UInt8}
 
-Aktueller Speicherinhalt einer Variablen (Kopie).
+Current memory content of a variable (copy).
 """
 symbol_value(s::Server, name::AbstractString) = @lock s.lock copy(s.symbols[lowercase(name)].data)
 
-"Anzahl aktuell vergebener Symbol-Handles."
+"Number of currently assigned symbol handles."
 handle_count(s::Server) = @lock s.lock length(s.handles)
 
-"Anzahl aktuell verbundener Clients (getrennte werden ausgetragen, sobald ihre Task endet)."
+"Number of currently connected clients (disconnected ones are removed when their task ends)."
 client_count(s::Server) = @lock s.lock length(s.clients)
 
-"Kopie der zuletzt empfangenen rohen Frames."
+"Copy of the most recently received raw frames."
 received_frames(s::Server) = @lock s.lock copy(s.frames)
 
 # ---------------------------------------------------------------------------
-# Netzwerk
+# Network
 # ---------------------------------------------------------------------------
 
 function _accept_loop(s::Server, listener::Sockets.TCPServer)
@@ -449,7 +449,7 @@ function _client_loop(s::Server, sock::TCPSocket)
             resp = _respond(s, h, payload)
             drop && continue
             if delay > 0
-                # Verzögerte Antwort in eigener Task, damit weitere Anfragen nicht warten.
+                # Delayed response in its own task so that further requests do not wait.
                 t = Threads.@spawn begin
                     sleep(delay)
                     _send(s, sock, wlock, resp)
@@ -460,10 +460,10 @@ function _client_loop(s::Server, sock::TCPSocket)
             end
         end
     catch e
-        # EOF, kaputter Frame (ProtocolError) oder geschlossener Socket: Verbindung
-        # schließen, Server läuft weiter.
+        # EOF, broken frame (ProtocolError) or closed socket: close the connection, the
+        # server keeps running.
         if !(e isa EOFError || e isa ProtocolError || e isa Base.IOError)
-            @error "MockServer: Fehler in der Client-Task" exception = (e, catch_backtrace())
+            @error "MockServer: error in the client task" exception = (e, catch_backtrace())
         end
     finally
         try
@@ -475,7 +475,7 @@ function _client_loop(s::Server, sock::TCPSocket)
     return nothing
 end
 
-# Nächste Störung (unter s.lock): `(fault, arg)`.
+# Next fault (under s.lock): `(fault, arg)`.
 function _take_fault!(s::Server)
     s.fault_n == 0 && return :none, nothing
     s.fault_n > 0 && (s.fault_n -= 1)
@@ -486,7 +486,7 @@ end
 
 function _patch_u32!(frame::Vector{UInt8}, pos::Int, arg)
     old = _from_u32le(view(frame, pos:pos+3))
-    v = arg isa Function ? Base.invokelatest(arg, old) : arg   # Funktion meist jünger als die Task
+    v = arg isa Function ? Base.invokelatest(arg, old) : arg   # the function is usually newer than the task
     frame[pos:pos+3] = _u32le(UInt32(v))
     return frame
 end
@@ -532,12 +532,12 @@ function _send(s::Server, sock::TCPSocket, wlock::ReentrantLock, frame::Vector{U
             end
         end
     catch
-        # Client weg: nichts zu tun.
+        # Client gone: nothing to do.
     end
     return nothing
 end
 
-# Baut den Antwort-Frame zu einer Anfrage.
+# Builds the response frame for a request.
 function _respond(s::Server, h::AmsHeader, payload::Vector{UInt8})
     amserr = UInt32(0)
     out = UInt8[]
@@ -552,7 +552,7 @@ function _respond(s::Server, h::AmsHeader, payload::Vector{UInt8})
                         errorcode = amserr)
 end
 
-# Liefert (AMS-Fehlercode, Antwort-Nutzdaten).
+# Returns (AMS error code, response payload).
 function _dispatch(s::Server, cmd::UInt16, payload::Vector{UInt8})
     try
         if cmd == CMD_READ_DEVICE_INFO
@@ -586,7 +586,7 @@ function _dispatch(s::Server, cmd::UInt16, payload::Vector{UInt8})
             g, o, n, data = decode_readwrite_request(payload)
             res, out = handle_readwrite(s, g, o, n, data)
             hook = @lock s.lock s.readwrite_hook
-            # invokelatest: der Hook ist meist jünger als die Client-Task.
+            # invokelatest: the hook is usually newer than the client task.
             hook === nothing || ((res, out) = Base.invokelatest(hook, g, o, res, out))
             return 0x0, encode_readwrite_response(res, out)
         else
@@ -594,20 +594,20 @@ function _dispatch(s::Server, cmd::UInt16, payload::Vector{UInt8})
         end
     catch e
         e isa ProtocolError || rethrow()
-        # Nutzdaten passen nicht zum Kommando: Antwort nur mit Ergebnis "falsche Größe".
+        # Payload does not match the command: response with only the result "wrong size".
         return 0x0, encode_write_response(ADSERR_DEVICE_INVALIDSIZE)
     end
 end
 
 # ---------------------------------------------------------------------------
-# Dienste je IndexGroup. Jede Funktion liefert (Ergebnis, Daten) bzw. das Ergebnis und
-# kann von späteren Sum-Kommandos direkt wiederverwendet werden.
+# Services per IndexGroup. Each function returns (result, data) or the result; the sum
+# commands call them for each sub-command.
 # ---------------------------------------------------------------------------
 
 _u32le(x::Integer) = [UInt8((x >> (8i)) & 0xff) for i in 0:3]
 _from_u32le(b) = UInt32(b[1]) | UInt32(b[2]) << 8 | UInt32(b[3]) << 16 | UInt32(b[4]) << 24
 
-# Prüft einen Bereich im %M-Speicher; liefert 0 oder einen Fehlercode.
+# Checks a range in the %M memory; returns 0 or an error code.
 function _mem_check(s::Server, offset::UInt32, len::Integer)
     offset >= length(s.memory) && return UInt32(ADSERR_DEVICE_INVALIDOFFSET)
     Int(offset) + Int(len) > length(s.memory) && return UInt32(ADSERR_DEVICE_INVALIDSIZE)
@@ -617,7 +617,7 @@ end
 """
     handle_read(server, group, offset, len) -> (result::UInt32, data::Vector{UInt8})
 
-Lesedienst des Mockservers für eine IndexGroup.
+Read service of the mock server for an IndexGroup.
 """
 function handle_read(s::Server, group::UInt32, offset::UInt32, len::UInt32)
     lock(s.lock) do
@@ -650,7 +650,7 @@ end
 """
     handle_write(server, group, offset, data) -> result::UInt32
 
-Schreibdienst des Mockservers für eine IndexGroup.
+Write service of the mock server for an IndexGroup.
 """
 function handle_write(s::Server, group::UInt32, offset::UInt32, data::Vector{UInt8})
     lock(s.lock) do
@@ -687,7 +687,7 @@ end
 """
     handle_readwrite(server, group, offset, readlen, data) -> (result::UInt32, data::Vector{UInt8})
 
-ReadWrite-Dienst des Mockservers für eine IndexGroup.
+ReadWrite service of the mock server for an IndexGroup.
 """
 function handle_readwrite(s::Server, group::UInt32, offset::UInt32, readlen::UInt32,
                           data::Vector{UInt8})
@@ -719,8 +719,8 @@ function handle_readwrite(s::Server, group::UInt32, offset::UInt32, readlen::UIn
     end
 end
 
-# Symbol, dessen Daten unter SYMBOL_AREA den Bereich [offset, offset+len) enthalten;
-# liefert (Symbol, 1-basierter Startindex in dessen Daten) oder (nothing, 0).
+# Symbol whose data under SYMBOL_AREA contains the range [offset, offset+len);
+# returns (symbol, 1-based start index into its data) or (nothing, 0).
 function _area_symbol(s::Server, offset::UInt32, len::Integer)
     for sym in values(s.symbols)
         if sym.offset <= offset && Int(offset) + Int(len) <= Int(sym.offset) + length(sym.data)
@@ -730,7 +730,7 @@ function _area_symbol(s::Server, offset::UInt32, len::Integer)
     return nothing, 0
 end
 
-# Symbolname aus den Schreibdaten (abschließende Nullbytes erlaubt), normalisiert.
+# Symbol name from the write data (trailing null bytes allowed), normalized.
 function _name_from(data::Vector{UInt8})
     n = length(data)
     while n > 0 && data[n] == 0x00
@@ -740,10 +740,10 @@ function _name_from(data::Vector{UInt8})
 end
 
 # ---------------------------------------------------------------------------
-# Sum-Kommandos. Eigene Dekodierung (unabhängig vom Client-Code); jedes Unterkommando
-# läuft über handle_read/handle_write/handle_readwrite. Ungültige Layouts: Fehler für das
-# ganze Kommando. Verschachtelte Sum-Kommandos: Ergebnis 0x701 für dieses Unterkommando.
-# Bei 0xF080 erhalten fehlgeschlagene Einträge Nullbytes in angefragter Länge.
+# Sum commands. Separate decoding (independent of the client code); every sub-command
+# goes through handle_read/handle_write/handle_readwrite. Invalid layouts: error for the
+# whole command. Nested sum commands: result 0x701 for that sub-command.
+# With 0xF080, failed entries get null bytes in the requested length.
 # ---------------------------------------------------------------------------
 
 _u32at(d::Vector{UInt8}, pos::Int) = _from_u32le(view(d, pos:pos+3))

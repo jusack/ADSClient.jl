@@ -1,29 +1,29 @@
-# Symbolinformation: `SymbolInfo` und der `AdsSymbolEntry` aus ADSIGRP_SYM_INFOBYNAMEEX.
+# Symbol information: `SymbolInfo` and the `AdsSymbolEntry` from ADSIGRP_SYM_INFOBYNAMEEX.
 #
-# Reine Funktionen ohne Netzwerk; Client und Mockserver benutzen denselben Code.
-# Layout des Kopfs (30 Byte, gepackt) nach AdsDef.h aus Beckhoff/ADS,
+# Pure functions without network access; client and mock server use the same code.
+# Header layout (30 bytes, packed) based on AdsDef.h from Beckhoff/ADS,
 # © 2015 Beckhoff Automation GmbH & Co. KG, MIT:
 #   entryLength u32, iGroup u32, iOffs u32, size u32, dataType u32, flags u32,
 #   nameLength u16, typeLength u16, commentLength u16,
-# danach Name, Typname und Kommentar, jeweils nullterminiert (die Längen zählen die Null
-# nicht mit). `entryLength` umfasst den ganzen Eintrag; echte Steuerungen hängen nach dem
-# Kommentar weitere Daten an, die hier übersprungen werden.
+# followed by name, type name and comment, each null-terminated (the lengths do not count
+# the null). `entryLength` covers the whole entry; real controllers append further data
+# after the comment, which is skipped here.
 
-"Größe des festen Kopfs eines `AdsSymbolEntry` in Byte."
+"Size of the fixed header of an `AdsSymbolEntry` in bytes."
 const SYMBOL_ENTRY_HEADER_SIZE = 30
 
 """
     SymbolInfo
 
-Symbolinformation einer SPS-Variablen (aus `ADSIGRP_SYM_INFOBYNAMEEX`):
+Symbol information of a PLC variable (from `ADSIGRP_SYM_INFOBYNAMEEX`):
 
-- `name`, `typename`, `comment`: Strings, wie von der SPS gemeldet
-- `size`: Größe in Byte
-- `group`, `offset`: IndexGroup/IndexOffset des Speicherplatzes
-- `datatype`: ADS-Datentyp-Id (Rohwert)
-- `flags`: Symbol-Flags (Rohwert, z. B. Bit 5 = schreibgeschützt laut AdsDef.h)
+- `name`, `typename`, `comment`: strings as reported by the PLC
+- `size`: size in bytes
+- `group`, `offset`: IndexGroup/IndexOffset of the memory location
+- `datatype`: ADS data type id (raw value)
+- `flags`: symbol flags (raw value, e.g. bit 5 = read-only according to AdsDef.h)
 
-Siehe [`symbolinfo`](@ref).
+See [`symbolinfo`](@ref).
 """
 struct SymbolInfo
     name::String
@@ -38,13 +38,13 @@ end
 
 function Base.show(io::IO, si::SymbolInfo)
     print(io, "SymbolInfo(", repr(si.name), ", ", repr(si.typename), ", ", Int(si.size),
-          " Byte @ 0x", string(si.group; base = 16, pad = 4), ":0x",
+          " bytes @ 0x", string(si.group; base = 16, pad = 4), ":0x",
           string(si.offset; base = 16), ')')
 end
 
-# Text aus der Symbolinformation: gültiges UTF-8 wird so übernommen, sonst als
-# Windows-1252 gelesen (reines ASCII ist in beiden gleich).
-# Auf Hardware ungeprüft: in welcher Kodierung TwinCAT Namen/Kommentare hier liefert.
+# Text from the symbol information: valid UTF-8 is taken as is, otherwise read as
+# Windows-1252 (pure ASCII is identical in both).
+# Unverified on hardware: which encoding TwinCAT uses for names/comments here.
 function _symtext(b::Vector{UInt8})
     s = String(copy(b))
     return isvalid(s) ? s : _cp1252_decode(b)
@@ -53,11 +53,11 @@ end
 """
     parse_symbol_entry(bytes) -> SymbolInfo
 
-Liest einen `AdsSymbolEntry` (Antwort auf `ADSIGRP_SYM_INFOBYNAMEEX`). Alle Längen werden
-vor dem Lesen gegen die vorhandenen Bytes geprüft; `entryLength` muss Kopf, Texte und
-Nullbytes umfassen und darf nicht über die Daten hinausgehen. Bytes nach `entryLength`
-und Zusatzdaten innerhalb von `entryLength` nach dem Kommentar werden ignoriert.
-Verstöße: `ProtocolError`.
+Reads an `AdsSymbolEntry` (response to `ADSIGRP_SYM_INFOBYNAMEEX`). All lengths are
+checked against the available bytes before reading; `entryLength` must cover the header,
+texts and null bytes and must not extend beyond the data. Bytes after `entryLength`
+and extra data within `entryLength` after the comment are ignored.
+Violations: `ProtocolError`.
 """
 function parse_symbol_entry(bytes::AbstractVector{UInt8})
     r = _Reader(bytes, "AdsSymbolEntry")
@@ -72,26 +72,26 @@ function parse_symbol_entry(bytes::AbstractVector{UInt8})
     commentlen = _read(r, UInt16, "commentLength")
     needed = SYMBOL_ENTRY_HEADER_SIZE + Int(namelen) + Int(typelen) + Int(commentlen) + 3
     entrylen >= needed || throw(ProtocolError(
-        "AdsSymbolEntry: entryLength $entrylen kleiner als Kopf und Texte ($needed Byte)"))
+        "AdsSymbolEntry: entryLength $entrylen smaller than header and texts ($needed bytes)"))
     entrylen <= length(bytes) || throw(ProtocolError(
-        "AdsSymbolEntry: entryLength $entrylen größer als die Daten ($(length(bytes)) Byte)"))
+        "AdsSymbolEntry: entryLength $entrylen larger than the data ($(length(bytes)) bytes)"))
     function text(n, field)
         b = _readbytes(r, n, field)
-        _read(r, UInt8, "Nullbyte nach $field") == 0x00 ||
-            throw(ProtocolError("AdsSymbolEntry: $field nicht nullterminiert"))
+        _read(r, UInt8, "null byte after $field") == 0x00 ||
+            throw(ProtocolError("AdsSymbolEntry: $field not null-terminated"))
         return _symtext(b)
     end
-    name = text(namelen, "Name")
-    typename = text(typelen, "Typname")
-    comment = text(commentlen, "Kommentar")
+    name = text(namelen, "name")
+    typename = text(typelen, "type name")
+    comment = text(commentlen, "comment")
     return SymbolInfo(name, typename, size, group, offset, datatype, flags, comment)
 end
 
 """
     encode_symbol_entry(info::SymbolInfo; extra = UInt8[]) -> Vector{UInt8}
 
-Gegenstück zu [`parse_symbol_entry`](@ref) (für den Mockserver): Kopf, Name, Typname und
-Kommentar als UTF-8, nullterminiert, danach `extra`; `entryLength` umfasst alles.
+Counterpart to [`parse_symbol_entry`](@ref) (for the mock server): header, name, type name
+and comment as UTF-8, null-terminated, followed by `extra`; `entryLength` covers everything.
 """
 function encode_symbol_entry(info::SymbolInfo; extra::AbstractVector{UInt8} = UInt8[])
     name = codeunits(info.name)
@@ -116,11 +116,11 @@ function encode_symbol_entry(info::SymbolInfo; extra::AbstractVector{UInt8} = UI
     return take!(io)
 end
 
-# Eintrag im Symbol-Cache einer Verbindung. `ptype` ist die Typbeschreibung aus der
-# Symbolinformation oder der Fehler, den `parse_plctype` dabei geworfen hat (wird erst
-# beim untypisierten Zugriff gemeldet). `hashandle == false`: nur Info, kein Handle.
-# `conngen`: Nummer der Verbindung, auf der der Handle geholt wurde; Zugriffe über den
-# Handle sind an genau diese Verbindung gebunden.
+# Entry in the symbol cache of a connection. `ptype` is the type description from the
+# symbol information or the error that `parse_plctype` threw for it (reported only on
+# untyped access). `hashandle == false`: info only, no handle.
+# `conngen`: number of the connection on which the handle was obtained; accesses via the
+# handle are bound to exactly this connection.
 struct _SymEntry
     info::SymbolInfo
     ptype::Union{PLCType,ArgumentError}

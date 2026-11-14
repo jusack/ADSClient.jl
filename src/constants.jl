@@ -1,162 +1,162 @@
-# Protokollkonstanten: IndexGroups, Transmodi, Kommando-Ids, Statusflags, TCP/UDP-Ports.
+# Protocol constants: index groups, transmission modes, command ids, state flags, TCP/UDP ports.
 #
-# Konstanten nach AdsDef.h aus Beckhoff/ADS, © 2015 Beckhoff Automation GmbH & Co. KG, MIT
-# (ADSIGRP_*, ADSIOFFS_*, ADSTRANS_*, ADSSRVID_*, ADS_TCP_SERVER_PORT) und AmsHeader.h
-# (Statusflags). Ausnahmen sind am Eintrag vermerkt: der %M-Bereich (0x4020/0x4021/0x4025)
-# und der UDP-Port 48899 stammen als Schnittstellen-Fakten aus Beckhoff Infosys.
+# Constants after AdsDef.h from Beckhoff/ADS, © 2015 Beckhoff Automation GmbH & Co. KG, MIT
+# (ADSIGRP_*, ADSIOFFS_*, ADSTRANS_*, ADSSRVID_*, ADS_TCP_SERVER_PORT) and AmsHeader.h
+# (state flags). Exceptions are noted at the entry: the %M area (0x4020/0x4021/0x4025)
+# and UDP port 48899 are interface facts from Beckhoff Infosys.
 
 # ---------------------------------------------------------------------------
 # IndexGroups
 # ---------------------------------------------------------------------------
 
-"IndexGroup Symboltabelle."
+"IndexGroup symbol table."
 const ADSIGRP_SYMTAB = UInt32(0xF000)
-"IndexGroup Symbolname."
+"IndexGroup symbol name."
 const ADSIGRP_SYMNAME = UInt32(0xF001)
-"IndexGroup Symbolwert."
+"IndexGroup symbol value."
 const ADSIGRP_SYMVAL = UInt32(0xF002)
-"IndexGroup: Handle zu einem Symbolnamen holen (ReadWrite, Name als Schreibdaten)."
+"IndexGroup: get a handle for a symbol name (ReadWrite, name as write data)."
 const ADSIGRP_SYM_HNDBYNAME = UInt32(0xF003)
-"IndexGroup: Wert über den Symbolnamen lesen/schreiben."
+"IndexGroup: read/write a value by symbol name."
 const ADSIGRP_SYM_VALBYNAME = UInt32(0xF004)
-"IndexGroup: Wert über ein Handle lesen/schreiben (Handle als IndexOffset)."
+"IndexGroup: read/write a value by handle (handle as IndexOffset)."
 const ADSIGRP_SYM_VALBYHND = UInt32(0xF005)
-"IndexGroup: Handle freigeben."
+"IndexGroup: release a handle."
 const ADSIGRP_SYM_RELEASEHND = UInt32(0xF006)
-"IndexGroup: Symbolinformation über den Namen."
+"IndexGroup: symbol information by name."
 const ADSIGRP_SYM_INFOBYNAME = UInt32(0xF007)
-"IndexGroup: Version der Symboltabelle (ändert sich z. B. beim Online-Change)."
+"IndexGroup: symbol table version (changes e.g. on online change)."
 const ADSIGRP_SYM_VERSION = UInt32(0xF008)
-"IndexGroup: erweiterte Symbolinformation über den Namen."
+"IndexGroup: extended symbol information by name."
 const ADSIGRP_SYM_INFOBYNAMEEX = UInt32(0xF009)
-"IndexGroup: Symbol-Download."
+"IndexGroup: symbol download."
 const ADSIGRP_SYM_DOWNLOAD = UInt32(0xF00A)
-"IndexGroup: Symbol-Upload."
+"IndexGroup: symbol upload."
 const ADSIGRP_SYM_UPLOAD = UInt32(0xF00B)
-"IndexGroup: Größeninformation für den Symbol-Upload."
+"IndexGroup: size information for the symbol upload."
 const ADSIGRP_SYM_UPLOADINFO = UInt32(0xF00C)
-"IndexGroup: Symbol-Download, Variante 2."
+"IndexGroup: symbol download, variant 2."
 const ADSIGRP_SYM_DOWNLOAD2 = UInt32(0xF00D)
-"IndexGroup: Datentyp-Upload."
+"IndexGroup: data type upload."
 const ADSIGRP_SYM_DT_UPLOAD = UInt32(0xF00E)
-"IndexGroup: erweiterte Größeninformation für den Symbol-Upload."
+"IndexGroup: extended size information for the symbol upload."
 const ADSIGRP_SYM_UPLOADINFO2 = UInt32(0xF00F)
-"IndexGroup: Notification auf ein benanntes Handle."
+"IndexGroup: notification on a named handle."
 const ADSIGRP_SYMNOTE = UInt32(0xF010)
 
-"Sum-Kommando: mehrere Lesezugriffe in einem ReadWrite."
+"Sum command: several reads in one ReadWrite."
 const ADSIGRP_SUMUP_READ = UInt32(0xF080)
-"Sum-Kommando: mehrere Schreibzugriffe in einem ReadWrite."
+"Sum command: several writes in one ReadWrite."
 const ADSIGRP_SUMUP_WRITE = UInt32(0xF081)
-"Sum-Kommando: mehrere ReadWrite-Zugriffe in einem ReadWrite."
+"Sum command: several ReadWrite accesses in one ReadWrite."
 const ADSIGRP_SUMUP_READWRITE = UInt32(0xF082)
-"Sum-Kommando: mehrere Lesezugriffe (erweitert)."
+"Sum command: several reads (extended)."
 const ADSIGRP_SUMUP_READEX = UInt32(0xF083)
-"Sum-Kommando: mehrere Lesezugriffe mit tatsächlich gelieferten Längen."
+"Sum command: several reads with the lengths actually returned."
 const ADSIGRP_SUMUP_READEX2 = UInt32(0xF084)
-"Sum-Kommando: mehrere Notifications anlegen."
+"Sum command: add several notifications."
 const ADSIGRP_SUMUP_ADDDEVNOTE = UInt32(0xF085)
-"Sum-Kommando: mehrere Notifications löschen."
+"Sum command: delete several notifications."
 const ADSIGRP_SUMUP_DELDEVNOTE = UInt32(0xF086)
 
-"Prozessabbild der Eingänge, byteweise."
+"Input process image, byte-wise."
 const ADSIGRP_IOIMAGE_RWIB = UInt32(0xF020)
-"Prozessabbild der Eingänge, bitweise."
+"Input process image, bit-wise."
 const ADSIGRP_IOIMAGE_RWIX = UInt32(0xF021)
-"Größe des Eingangsabbilds in Byte."
+"Size of the input image in bytes."
 const ADSIGRP_IOIMAGE_RISIZE = UInt32(0xF025)
-"Prozessabbild der Ausgänge, byteweise."
+"Output process image, byte-wise."
 const ADSIGRP_IOIMAGE_RWOB = UInt32(0xF030)
-"Prozessabbild der Ausgänge, bitweise."
+"Output process image, bit-wise."
 const ADSIGRP_IOIMAGE_RWOX = UInt32(0xF031)
-"Größe des Ausgangsabbilds in Byte."
+"Size of the output image in bytes."
 const ADSIGRP_IOIMAGE_ROSIZE = UInt32(0xF035)
-"Eingänge auf null setzen."
+"Set inputs to zero."
 const ADSIGRP_IOIMAGE_CLEARI = UInt32(0xF040)
-"Ausgänge auf null setzen."
+"Set outputs to zero."
 const ADSIGRP_IOIMAGE_CLEARO = UInt32(0xF050)
-"Eingänge lesen und Ausgänge schreiben, byteweise."
+"Read inputs and write outputs, byte-wise."
 const ADSIGRP_IOIMAGE_RWIOB = UInt32(0xF060)
 
-"IndexGroup Gerätedaten (Zustand, Name usw.)."
+"IndexGroup device data (state, name, etc.)."
 const ADSIGRP_DEVICE_DATA = UInt32(0xF100)
-"IndexOffset in `ADSIGRP_DEVICE_DATA`: ADS-Zustand."
+"IndexOffset in `ADSIGRP_DEVICE_DATA`: ADS state."
 const ADSIOFFS_DEVDATA_ADSSTATE = UInt32(0x0000)
-"IndexOffset in `ADSIGRP_DEVICE_DATA`: Gerätezustand."
+"IndexOffset in `ADSIGRP_DEVICE_DATA`: device state."
 const ADSIOFFS_DEVDATA_DEVSTATE = UInt32(0x0002)
 
-# %M-Bereich der SPS. Nicht in AdsDef.h; Nummern aus Infosys (SPS-Dienste). Infosys nennt
-# 0x4020 „READ_M/WRITE_M", 0x4021 „READ_MX/WRITE_MX" und 0x4025 „PLCADS_IGR_RMSIZE";
-# die Julia-Namen hier sind eigene Kurzformen.
-"SPS-Merkerbereich %M, byteweise (IndexOffset = Byte-Offset)."
+# %M area of the PLC. Not in AdsDef.h; numbers from Infosys (PLC services). Infosys names
+# 0x4020 "READ_M/WRITE_M", 0x4021 "READ_MX/WRITE_MX" and 0x4025 "PLCADS_IGR_RMSIZE";
+# the Julia names here are our own short forms.
+"PLC flag area %M, byte-wise (IndexOffset = byte offset)."
 const ADSIGRP_M_RW = UInt32(0x4020)
-"SPS-Merkerbereich %MX, bitweise (IndexOffset = Byte * 8 + Bit)."
+"PLC flag area %MX, bit-wise (IndexOffset = byte * 8 + bit)."
 const ADSIGRP_MX_RW = UInt32(0x4021)
-"Größe des SPS-Merkerbereichs in Byte."
+"Size of the PLC flag area in bytes."
 const ADSIGRP_M_SIZE = UInt32(0x4025)
 
 # ---------------------------------------------------------------------------
-# Transmodi für Notifications
+# Transmission modes for notifications
 # ---------------------------------------------------------------------------
 
-"Transmodus 0: keine Übertragung."
+"Transmission mode 0: no transmission."
 const ADSTRANS_NOTRANS = UInt32(0)
-"Transmodus 1: zyklisch, vom Client gesteuert."
+"Transmission mode 1: cyclic, client-driven."
 const ADSTRANS_CLIENTCYCLE = UInt32(1)
-"Transmodus 2: bei Änderung, vom Client gesteuert."
+"Transmission mode 2: on change, client-driven."
 const ADSTRANS_CLIENTONCHA = UInt32(2)
-"Transmodus 3: zyklisch, vom Server gesendet."
+"Transmission mode 3: cyclic, sent by the server."
 const ADSTRANS_SERVERCYCLE = UInt32(3)
-"Transmodus 4: bei Änderung, vom Server gesendet."
+"Transmission mode 4: on change, sent by the server."
 const ADSTRANS_SERVERONCHA = UInt32(4)
-"Transmodus 5: zyklisch, vom Server gesendet (Variante 2)."
+"Transmission mode 5: cyclic, sent by the server (variant 2)."
 const ADSTRANS_SERVERCYCLE2 = UInt32(5)
-"Transmodus 6: bei Änderung, vom Server gesendet (Variante 2)."
+"Transmission mode 6: on change, sent by the server (variant 2)."
 const ADSTRANS_SERVERONCHA2 = UInt32(6)
-"Transmodus 10: einmalige Anfrage des Clients."
+"Transmission mode 10: one-time client request."
 const ADSTRANS_CLIENT1REQ = UInt32(10)
 
 # ---------------------------------------------------------------------------
-# Kommando-Ids (AMS-Kopf, Feld `command`)
+# Command ids (AMS header, field `command`)
 # ---------------------------------------------------------------------------
 
-"Kommando 0: ungültig."
+"Command 0: invalid."
 const CMD_INVALID = UInt16(0)
-"Kommando 1: Geräteinformation lesen."
+"Command 1: read device information."
 const CMD_READ_DEVICE_INFO = UInt16(1)
-"Kommando 2: Lesen."
+"Command 2: read."
 const CMD_READ = UInt16(2)
-"Kommando 3: Schreiben."
+"Command 3: write."
 const CMD_WRITE = UInt16(3)
-"Kommando 4: ADS- und Gerätezustand lesen."
+"Command 4: read ADS and device state."
 const CMD_READ_STATE = UInt16(4)
-"Kommando 5: ADS- und Gerätezustand setzen."
+"Command 5: set ADS and device state."
 const CMD_WRITE_CONTROL = UInt16(5)
-"Kommando 6: Notification anlegen."
+"Command 6: add notification."
 const CMD_ADD_NOTIFICATION = UInt16(6)
-"Kommando 7: Notification löschen."
+"Command 7: delete notification."
 const CMD_DELETE_NOTIFICATION = UInt16(7)
-"Kommando 8: Notification-Datenstrom (vom Gerät, unaufgefordert)."
+"Command 8: notification data stream (from the device, unsolicited)."
 const CMD_NOTIFICATION = UInt16(8)
-"Kommando 9: Lesen und Schreiben in einem Aufruf."
+"Command 9: read and write in one call."
 const CMD_READ_WRITE = UInt16(9)
 
 # ---------------------------------------------------------------------------
-# Statusflags (AMS-Kopf, Feld `stateflags`)
+# State flags (AMS header, field `stateflags`)
 # ---------------------------------------------------------------------------
 
-"Statusflag für eine ADS-Anfrage (TCP)."
+"State flag for an ADS request (TCP)."
 const AMS_REQUEST = UInt16(0x0004)
-"Statusflag für eine ADS-Antwort (TCP)."
+"State flag for an ADS response (TCP)."
 const AMS_RESPONSE = UInt16(0x0005)
-"Zusatzbit für AMS über UDP."
+"Additional bit for AMS over UDP."
 const AMS_UDP = UInt16(0x0040)
 
 # ---------------------------------------------------------------------------
-# Netzwerkports
+# Network ports
 # ---------------------------------------------------------------------------
 
-"TCP-Port für ADS (AMS/TCP), `ADS_TCP_SERVER_PORT` = 0xBF02."
+"TCP port for ADS (AMS/TCP), `ADS_TCP_SERVER_PORT` = 0xBF02."
 const ADS_TCP_PORT = 48898
-"UDP-Port für Gerätesuche und Routen-Anlage (laut Infosys, Firewall-Seite)."
+"UDP port for device discovery and route creation (according to Infosys, firewall page)."
 const ADS_UDP_PORT = 48899
