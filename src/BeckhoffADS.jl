@@ -8,6 +8,8 @@ module BeckhoffADS
 
 using Dates
 using Sockets
+using SHA: sha256
+using OpenSSL_jll: libssl, libcrypto
 
 export ADSError, AmsNetId, AmsAddr, @netid_str, Ports, AdsState
 export ADSSTATE_INVALID, ADSSTATE_IDLE, ADSSTATE_RESET, ADSSTATE_INIT, ADSSTATE_START,
@@ -15,7 +17,7 @@ export ADSSTATE_INVALID, ADSSTATE_IDLE, ADSSTATE_RESET, ADSSTATE_INIT, ADSSTATE_
        ADSSTATE_POWERFAILURE, ADSSTATE_POWERGOOD, ADSSTATE_ERROR, ADSSTATE_SHUTDOWN,
        ADSSTATE_SUSPEND, ADSSTATE_RESUME, ADSSTATE_CONFIG, ADSSTATE_RECONFIG,
        ADSSTATE_STOPPING, ADSSTATE_INCOMPATIBLE, ADSSTATE_EXCEPTION
-export ADSConnection, state, deviceinfo, setstate!, reconnect!, isconnected
+export ADSConnection, state, deviceinfo, setstate!, reconnect!, isconnected, PSK
 export ADSSymbol, symbol, symbolinfo, SymbolGroup
 
 @static if VERSION >= v"1.11"
@@ -26,7 +28,8 @@ export ADSSymbol, symbol, symbolinfo, SymbolGroup
                     "PLCPrimitive, PLCTimeType, PLCFixed, PLCType, PLCPrim, PLCString, PLCTime, " *
                     "PLCArray, PLCRaw, plc_sizeof, decode, encode, juliatype, plctype, " *
                     "parse_plctype, SymbolInfo, parse_symbol_entry, sum_read, sum_write, " *
-                    "sum_readwrite, SumResult, ADSBulkError, SUM_MAX_ENTRIES, SUM_MAX_BYTES, reconnects"))
+                    "sum_readwrite, SumResult, ADSBulkError, SUM_MAX_ENTRIES, SUM_MAX_BYTES, reconnects, " *
+                    "TLSTransport, SECURE_ADS_TCP_PORT, SECURE_ADS_PSK_CIPHERS, SECURE_ADS_RECONNECT_DELAY"))
 end
 
 include("types.jl")
@@ -36,6 +39,8 @@ include("protocol.jl")
 include("codec.jl")
 include("symbolinfo.jl")
 include("transport.jl")
+include("openssl.jl")
+include("secureads.jl")
 include("connection.jl")
 include("io.jl")
 include("symbols.jl")

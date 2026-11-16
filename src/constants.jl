@@ -160,3 +160,17 @@ const AMS_UDP = UInt16(0x0040)
 const ADS_TCP_PORT = 48898
 "UDP port for device discovery and route creation (according to Infosys, firewall page)."
 const ADS_UDP_PORT = 48899
+"TCP port for Secure ADS (TLS 1.2), according to Infosys \"Secure ADS\"."
+const SECURE_ADS_TCP_PORT = 8016
+
+"""
+OpenSSL cipher list used for Secure ADS with a pre-shared key: the four pure-PSK AES-CBC
+suites of TLS 1.2 that TwinCAT is reported to accept (no GCM, no DHE-PSK or ECDHE-PSK).
+"""
+const SECURE_ADS_PSK_CIPHERS = "PSK-AES256-CBC-SHA384:PSK-AES128-CBC-SHA256:PSK-AES256-CBC-SHA:PSK-AES128-CBC-SHA"
+
+"""
+Default `reconnect_delay` of an `ADSConnection` with Secure ADS (PSK): TwinCAT is reported
+to reject PSK connections that arrive in quick succession.
+"""
+const SECURE_ADS_RECONNECT_DELAY = Dates.Second(5)
