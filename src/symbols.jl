@@ -116,21 +116,7 @@ function _fetch_many(plc::ADSConnection, names::Vector{String}, needinfo::Vector
             push!(tags, (i, false))
         end
     end
-    res = try
-        _sum_readwrite(plc, reqs, "resolve symbols ($n)"; conngen)
-    catch e
-        # Device without sum commands: one by one. Unverified on hardware (TwinCAT 3 supports them).
-        (e isa ADSError && e.code in (0x0701, 0x0702)) || rethrow()
-        try
-            for i in 1:n
-                infos[i], hnds[i] = _fetch_one(plc, names[i], needinfo[i], needhnd[i]; conngen)
-            end
-        catch
-            _release_handles(plc, UInt32[h for h in hnds if h isa UInt32]; conngen)
-            rethrow()
-        end
-        return infos, hnds
-    end
+    res = _sum_readwrite(plc, reqs, "resolve symbols ($n)"; conngen)
     # First all handles, then the infos (which may need a further request).
     for (k, (i, isinfo)) in enumerate(tags)
         isinfo && continue
@@ -141,6 +127,7 @@ function _fetch_many(plc::ADSConnection, names::Vector{String}, needinfo::Vector
             try
                 _decode_handle(r.data, names[i])
             catch e
+                e isa ProtocolError || rethrow()
                 _entry_data_error("handle $(names[i])", e)
             end
         end
@@ -180,7 +167,7 @@ needed (a reconnect clears the cache); all requests are bound to this connection
 reconnect happens meanwhile, an `isdisconnected` error follows (the handles belong to the
 old connection and are neither cached nor released).
 """
-function _resolve!(plc::ADSConnection, names::AbstractVector{String}; handles::Bool = true)
+function _resolve!(plc::ADSConnection, names::Vector{String}; handles::Bool = true)
     n = length(names)
     _ensure_connected(plc, "resolve symbols")
     keys = map(_symkey, names)
@@ -273,19 +260,23 @@ function _invalidate!(plc::ADSConnection, key::String, e::_SymEntry, code::Integ
     end
 end
 
-# Releases handles (best effort, errors are swallowed): one via Write, several
-# via sum Write to ADSIGRP_SYM_RELEASEHND.
+# Releases handles: one via Write, several via sum Write to ADSIGRP_SYM_RELEASEHND.
+# A connection that is gone has taken its handles with it, so a connection error is not a
+# failure here; every other error is thrown, including the result of a single release.
 function _release_handles(plc::ADSConnection, hs::Vector{UInt32}; kw...)
     isempty(hs) && return nothing
     try
         if length(hs) == 1
-            _write_raw(plc, ADSIGRP_SYM_RELEASEHND, 0, encode(hs[1]), "release handle"; kw...)
+            _write_raw(plc, ADSIGRP_SYM_RELEASEHND, 0, encode(only(hs)), "release handle"; kw...)
         else
-            _sum_write(plc, [(ADSIGRP_SYM_RELEASEHND, UInt32(0), encode(h)) for h in hs],
-                       "release handles"; kw...)
+            res = _sum_write(plc, [(ADSIGRP_SYM_RELEASEHND, UInt32(0), encode(h)) for h in hs],
+                             "release handles"; kw...)
+            for r in res
+                check(r.result, "release handle")
+            end
         end
     catch e
-        e isa InterruptException && rethrow()
+        (e isa ADSError && isdisconnected(e)) || rethrow()
     end
     return nothing
 end

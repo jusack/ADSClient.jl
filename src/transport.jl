@@ -89,7 +89,8 @@ function _cancel!(c::_ConnectCancel)
     if s !== nothing
         try
             close(s)
-        catch
+        catch e
+            e isa Base.IOError || rethrow()
         end
     end
     return nothing
@@ -219,7 +220,8 @@ end
 function _resolve_host(host::AbstractString, secs::Float64, where)
     ip = try
         parse(IPAddr, host)
-    catch
+    catch e
+        e isa ArgumentError || rethrow()    # not an IP address: a host name
         nothing
     end
     ip === nothing || return ip
@@ -537,7 +539,9 @@ function _shutdown!(t::TCPTransport, reason::AbstractString)
     timer === nothing || close(timer)
     try
         close(t.sock)
-    catch
+    catch e
+        # `_Wake`: a wake-up that was already under way, see `_wake_readers!`.
+        e isa Union{Base.IOError,_Wake} || rethrow()
     end
     for p in waiting
         put!(p.ch, ADSError(_CONN_LOST, "connection to $(t.host):$(t.tcp_port) ended: $reason"))

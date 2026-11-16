@@ -59,9 +59,11 @@ access then throws `ADSError(0x748)`); `reconnect!` is still possible.
 
 The second form uses an existing transport; the connection takes ownership of it and
 closes it with `close`. Reconnecting is only possible here with `transport_factory`,
-a function without arguments that returns a new, connected transport (and throws on
-failure); it is responsible for using the same local address, and a running call to it
-cannot be aborted by `close`.
+a function without arguments that returns a new, connected transport. If it cannot
+connect, it throws an `ADSError`, `Base.IOError` or `Sockets.DNSError`, which the call
+reports as an `isdisconnected` error; any other exception is passed on unchanged. It is
+responsible for using the same local address, and a running call to it cannot be aborted
+by `close`.
 The `do` block form is guaranteed to close the connection.
 
 ```julia
@@ -175,10 +177,11 @@ end
     close(plc::ADSConnection)
 
 Closes the connection and its transport. Idempotent and callable from any task.
-Beforehand, all cached symbol handles are released (best effort with a short timeout,
-errors are swallowed; no network access if already disconnected). A running connection
-attempt is aborted; `close` returns only once it has finished. Afterwards it never
-reconnects, and all accesses throw `ADSError(0x748)`.
+Beforehand, all cached symbol handles are released with a short timeout (no network
+access if already disconnected). If the device rejects the release or does not answer,
+`close` logs a warning and closes the connection anyway. A running connection attempt is
+aborted; `close` returns only once it has finished. Afterwards it never reconnects, and
+all accesses throw `ADSError(0x748)`.
 """
 function Base.close(plc::ADSConnection)
     handles, wasclosed, secs, t, gen, cancel = lock(plc.lock) do
@@ -190,15 +193,25 @@ function Base.close(plc::ADSConnection)
         h, w, plc.timeout, plc.transport, plc.conngen, plc.cancel
     end
     cancel === nothing || _cancel!(cancel)
-    if !wasclosed && !isempty(handles) && isopen(t)
-        _release_handles(plc, handles; timeout = min(secs, CLOSE_RELEASE_TIMEOUT),
-                         check_closed = false, conngen = gen)
-    end
-    close(t)
-    # A running connection attempt discards its transport itself (see _connect!).
-    lock(plc.lock) do
-        while plc.connecting
-            wait(plc.cond)
+    try
+        if !wasclosed && !isempty(handles) && isopen(t)
+            try
+                _release_handles(plc, handles; timeout = min(secs, CLOSE_RELEASE_TIMEOUT),
+                                 check_closed = false, conngen = gen)
+            catch e
+                e isa ADSError || rethrow()
+                # Not thrown: `close` often runs in a `finally` or at the end of a `do`
+                # block, where it would replace the error that is already on its way.
+                @warn "BeckhoffADS: releasing $(length(handles)) symbol handles on close failed" exception = e
+            end
+        end
+    finally
+        close(t)
+        # A running connection attempt discards its transport itself (see _connect!).
+        lock(plc.lock) do
+            while plc.connecting
+                wait(plc.cond)
+            end
         end
     end
     return nothing
@@ -365,7 +378,9 @@ function _connect!(plc::ADSConnection, old::AbstractTransport, cancel::_ConnectC
         try
             newt = plc.factory(cancel)::AbstractTransport
         catch e
-            e isa InterruptException && rethrow()
+            # Only these mean "could not connect"; anything else is a defect in the factory
+            # and must not look like a connection that a later call could re-establish.
+            e isa Union{ADSError,Base.IOError,Sockets.DNSError} || rethrow()
             err = e
         end
         if newt !== nothing
@@ -473,7 +488,7 @@ function state(plc::ADSConnection)
     resp = _request(plc, CMD_READ_STATE, encode_read_state_request(), ctx)
     result, ads, dev = decode_read_state_response(resp)
     check(result, ctx)
-    return (ads = ads, device = dev)
+    return (; ads, device = dev)
 end
 
 """

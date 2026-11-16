@@ -338,11 +338,12 @@ Stale handles (0x711, 0x710, 0x70C) are renewed transparently.
 Errors of individual entries (including undecodable data, see [`ADSBulkError`](@ref)):
 with `onerror = :throw` an `ADSBulkError` with all failed names, with
 `onerror = :return` the `ADSError` takes their place. Errors of the whole request
-(connection, timeout) are always thrown. For cyclic reading see
-[`SymbolGroup`](@ref).
+(connection, timeout) are always thrown. A vector of names must be 1-based. For cyclic
+reading see [`SymbolGroup`](@ref).
 """
 function Base.read(plc::ADSConnection, names::AbstractVector{<:AbstractString};
                    onerror::Symbol = :throw)
+    Base.require_one_based_indexing(names)
     _check_onerror(onerror)
     ns = String[String(x) for x in names]
     out = Vector{Any}(undef, length(ns))
@@ -370,10 +371,11 @@ Writes several PLC variables with one sum command, e.g.
 `write(plc, name, x)`; conversion errors are reported before sending (then nothing
 is written). Errors of individual entries as for the bulk read: `onerror = :throw`
 throws [`ADSBulkError`](@ref) (otherwise returns `nothing`), `onerror = :return` returns
-`nothing` or the `ADSError` per entry.
+`nothing` or the `ADSError` per entry. `pairs` must be 1-based.
 """
 function Base.write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractString}};
                     onerror::Symbol = :throw)
+    Base.require_one_based_indexing(pairs)
     _check_onerror(onerror)
     ns = String[String(first(p)) for p in pairs]
     vals = Any[last(p) for p in pairs]
@@ -444,7 +446,7 @@ end
 
 Prepared group of PLC variables for cyclic reading. The constructor fetches all handles
 and symbol information (in bulk) and throws an [`ADSBulkError`](@ref) for unknown symbols
-(with `onerror = :return` they remain as `ADSError`).
+(with `onerror = :return` they remain as `ADSError`). A vector of names must be 1-based.
 
 `read(group)` reads all values with exactly one sum read (without name resolution or
 cache accesses) and returns a `Vector{Any}` or, for the named form, a
@@ -478,8 +480,11 @@ function _symbolgroup(plc::ADSConnection, names::Vector{String}, keys, onerror::
     return SymbolGroup{keys}(plc, names, onerror, ReentrantLock(), entries, gen)
 end
 
-SymbolGroup(plc::ADSConnection, names::AbstractVector{<:AbstractString}; onerror::Symbol = :throw) =
-    _symbolgroup(plc, String[String(n) for n in names], nothing, onerror)
+function SymbolGroup(plc::ADSConnection, names::AbstractVector{<:AbstractString};
+                     onerror::Symbol = :throw)
+    Base.require_one_based_indexing(names)
+    return _symbolgroup(plc, String[String(n) for n in names], nothing, onerror)
+end
 
 SymbolGroup(plc::ADSConnection, spec::NamedTuple{K,<:Tuple{Vararg{AbstractString}}};
             onerror::Symbol = :throw) where {K} =
@@ -498,8 +503,8 @@ end
 """
     read!(group::SymbolGroup, values::AbstractVector) -> values
 
-Reads all values of the group into `values` (length = number of symbols). Error handling
-according to the group's `onerror`.
+Reads all values of the group into `values` (1-based, length = number of symbols). Error
+handling according to the group's `onerror`.
 """
 function Base.read!(g::SymbolGroup, values::AbstractVector)
     Base.require_one_based_indexing(values)

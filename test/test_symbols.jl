@@ -334,13 +334,32 @@ end
         t = @elapsed close(plc)
         @test t < 1.0
 
-        # Server does not respond: short timeout
+        # Server does not respond: short timeout, reported as a warning
         plc = MockSetup.connect(server; timeout = 5)
         read(plc, "GVL.v2")
         server.drop_responses = true
-        t = @elapsed close(plc)
+        t = @elapsed @test_logs (:warn, r"releasing 1 symbol handles on close failed") close(plc)
         @test t < 3.0
+        @test !isopen(plc) && !isopen(plc.transport)
         server.drop_responses = false
+
+        # The device rejects the release of one handle: warning, connection closed anyway
+        plc = MockSetup.connect(server)
+        read(plc, ["GVL.v1", "GVL.v2"])
+        server.readwrite_hook = (g, o, res, out) ->
+            g == 0xF081 ? (res, vcat(BeckhoffADS.encode(UInt32(0)), BeckhoffADS.encode(UInt32(0x710)))) : (res, out)
+        @test_logs (:warn, r"releasing 2 symbol handles on close failed") close(plc)
+        @test !isopen(plc.transport)
+        server.readwrite_hook = nothing
+
+        # A device that rejects sum commands: the error reaches the caller
+        plc = MockSetup.connect(server)
+        server.readwrite_hook = (g, o, res, out) -> g == 0xF082 ? (0x0701, UInt8[]) : (res, out)
+        e = try read(plc, ["GVL.v1", "GVL.v2"]) catch ex ex end
+        @test e isa ADSError && e.code == 0x701
+        server.readwrite_hook = nothing
+        @test read(plc, ["GVL.v1", "GVL.v2"]) == Any[1, 2]
+        close(plc)
     finally
         close(server)
     end

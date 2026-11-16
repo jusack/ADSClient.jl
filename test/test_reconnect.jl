@@ -123,17 +123,22 @@ end
         @test calls[] == 2 && reconnects(plc) == 1
         close(plc)
 
-        # Factory that throws something other than a connection error: isdisconnected
-        bad = Ref(false)
-        fab2() = bad[] ? error("broken") : MockSetup.transport(server)
+        # Factory that fails with an I/O error: isdisconnected. Any other exception is a
+        # defect in the factory and is passed on unchanged.
+        bad = Ref{Any}(nothing)
+        fab2() = bad[] === nothing ? MockSetup.transport(server) : throw(bad[])
         plc = ADSConnection(fab2(), tgt; transport_factory = fab2, reconnect_delay = 0)
         state(plc)
-        bad[] = true
+        bad[] = Base.IOError("refused by the test", Base.UV_ECONNREFUSED)
         MockServer.disconnect_clients!(server)
         @test MockSetup.waitfor(() -> !isconnected(plc))
         e = catcherr(() -> state(plc))
-        @test e isa ADSError && isdisconnected(e) && occursin("broken", e.context)
-        bad[] = false
+        @test e isa ADSError && isdisconnected(e) && occursin("refused by the test", e.context)
+        bad[] = ErrorException("broken")
+        @test_throws "broken" state(plc)
+        @test catcherr(() -> state(plc)) isa ErrorException
+        @test !plc.connecting
+        bad[] = nothing
         @test state(plc).ads == ADSSTATE_RUN       # reconnect_delay = 0: reconnects immediately
         close(plc)
 
