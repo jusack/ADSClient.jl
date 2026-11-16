@@ -57,11 +57,35 @@ allow TCP port 48898.
 Status: the example runs against the test suite's mock server; against a real controller
 it is **unverified on hardware**.
 
+## Secure ADS (pre-shared key)
+
+Controllers that only accept Secure ADS (TLS 1.2 on TCP port 8016) can be reached with a
+pre-shared key (PSK) configured in the controller's TLS settings:
+
+```julia
+psk = PSK(ENV["PSK_IDENTITY"], ENV["PSK_PASSWORD"])   # key = SHA-256(uppercase(identity) * password)
+plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
+```
+
+With `psk`, the TCP port defaults to 8016; everything else (access, bulk reads,
+reconnect) works as without TLS. `PSK(identity, key::Vector{UInt8})` takes a raw key.
+`show` never prints the key or the password; keep them out of source code. Options for
+the TLS side (`tls_hostname`, `tls_ciphers`, `tls_security_level`, `tls_minimal_hello`)
+are described in the docstring of `BeckhoffADS.TLSTransport`. TLS is provided by
+OpenSSL through OpenSSL_jll.
+
+Status: works against the test suite's mock server and OpenSSL's own TLS server;
+**unverified on hardware**. Beckhoff does not document the exchange after the TLS
+handshake; it follows two open-source implementations (see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). TwinCAT is reported to reject PSK
+connections that arrive in quick succession, so with `psk` the default
+`reconnect_delay` is 5 s instead of 1 s. Certificate-based Secure ADS (self-signed or own CA) is not implemented.
+
 ## Status and open items
 
-Implemented: protocol, TCP transport, connection with automatic reconnect,
-primitive types, STRING/WSTRING, time types, arrays, access by symbol name,
-sum commands, `SymbolGroup`.
+Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
+automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, access by
+symbol name, sum commands, `SymbolGroup`.
 
 Still open:
 
