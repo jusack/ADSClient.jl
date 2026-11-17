@@ -3,8 +3,10 @@
 # symbol version change.
 #
 # Sources (descriptions in our own words, no code copied):
-# - Request, response and sample layouts, transmission modes: AdsDef.h and AdsLib of
-#   Beckhoff/ADS (MIT, commit 24e598a), see protocol.jl and constants.jl.
+# - Request, response and sample layouts, transmission modes: AdsDef.h of Beckhoff/ADS
+#   (MIT, commit 24e598a), see protocol.jl and constants.jl. Handing samples from the
+#   receiving task to a separate delivery stage through a handle table follows its
+#   NotificationDispatcher.
 # - Addressing a symbol through the IndexGroup/IndexOffset of its symbol information,
 #   watching ADSIGRP_SYM_VERSION with an on-change notification to detect a new PLC
 #   program, and registering all subscriptions again after a reconnect: jisotalo/ads-client

@@ -58,6 +58,39 @@ allow TCP port 48898.
 Status: the example runs against the test suite's mock server; against a real controller
 it is **unverified on hardware**.
 
+## Notifications
+
+Instead of polling, the controller can send values itself: on change or cyclically.
+
+```julia
+using BeckhoffADS, Dates
+
+# Callback: runs in its own task for every sample
+sub = subscribe(plc, "MAIN.nCount"; cycle_time = Millisecond(50)) do value, timestamp
+    @info "MAIN.nCount" value timestamp
+end
+
+# Without callback: iterate over (value, timestamp)
+temps = subscribe(plc, "GVL.rTemp", Float32; mode = :cyclic, cycle_time = Second(1))
+for (t, ts) in temps
+    t > 80 && break
+end
+
+close(temps)
+close(sub)       # close(plc) closes all subscriptions of the connection
+```
+
+Values are decoded like `read(plc, name)`; `subscribe(plc, group, offset, n)` delivers raw
+bytes. Timestamps are the controller's sample time in UTC (`DateTime`, millisecond
+resolution; `timestamp = UInt64` gives the raw FILETIME). Each subscription buffers up to
+`buffer` samples; if its consumer falls behind, further samples are dropped, counted
+(`BeckhoffADS.dropped_samples(sub)`) and reported in the log. After a reconnect or a new
+PLC program, subscriptions are registered again automatically; a subscription that can no
+longer be registered (e.g. the symbol was removed) ends with an error that is logged and
+thrown when iterating. Details in the docstring of `subscribe`.
+
+Status: tested against the mock server only; **unverified on hardware**.
+
 ## Secure ADS (pre-shared key)
 
 Controllers that only accept Secure ADS (TLS 1.2 on TCP port 8016) can be reached with a
@@ -93,7 +126,7 @@ connections that arrive in quick succession, so with `psk` the default
 
 Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
 automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, access by
-symbol name, sum commands, `SymbolGroup`.
+symbol name, sum commands, `SymbolGroup`, device notifications (`subscribe`).
 
 Still open:
 
@@ -102,7 +135,8 @@ Still open:
 - Acceptance testing on hardware against a TwinCAT 3 controller beyond the Secure ADS
   reads listed above. The affected places are marked "unverified on hardware" in the
   code.
-- Symbol and data type upload, structs, UDP routes, notifications.
+- Symbol and data type upload, structs, UDP routes.
+- Registering many notifications in one request (sum command 0xF085).
 
 ## Tests
 
