@@ -307,15 +307,15 @@ end
         for i in 1:200
             push!(old, plc.transport)
             MockServer.disconnect_clients!(server)
-            # The first cycle after the disconnect notices it and fails, unless the
-            # periodic check of the idle connection has noticed it before.
+            # The first cycle after the disconnect fails if it was sent before the
+            # transport noticed the disconnect; otherwise it reconnects first.
             r = MockSetup.catcherr(() -> read(g))
             @test r == Any[7] || (r isa ADSError && BeckhoffADS.isdisconnected(r)) || break
             @test read(g) == Any[7] || break
         end
         @test reconnects(plc) == 200
-        @test all(t -> !isopen(t) && !isopen(t.idlecheck) && isempty(t.pending), old)
-        @test MockSetup.waitfor(() -> all(t -> !t.reading, old))
+        @test all(t -> !isopen(t) && isempty(t.pending), old)
+        @test MockSetup.waitfor(() -> all(t -> istaskdone(t.reader), old))
         @test isempty(plc.transport.pending)
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 1)
         close(plc)

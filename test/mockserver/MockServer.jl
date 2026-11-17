@@ -1,8 +1,10 @@
-# ADS test device over AMS/TCP for the tests (not part of the package).
+# ADS test device over AMS/TCP or Secure ADS (TLS 1.2 with PSK) for the tests (not part of
+# the package).
 #
-# Uses the encoding functions from BeckhoffADS (protocol.jl), always listens on
-# 127.0.0.1 on a port assigned by the operating system and serves several clients
-# at the same time. Fault injection for robustness tests via fields and functions.
+# Uses the encoding functions from BeckhoffADS (protocol.jl, secureads.jl) and its OpenSSL
+# session code (openssl.jl), always listens on 127.0.0.1 on a port assigned by the
+# operating system and serves several clients at the same time. Fault injection for
+# robustness tests via fields and functions.
 
 module MockServer
 
@@ -24,7 +26,13 @@ using BeckhoffADS: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tc
                    ADSIGRP_M_RW, ADSIGRP_M_SIZE, ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND,
                    ADSIGRP_SYM_RELEASEHND, ADSIGRP_SYM_INFOBYNAMEEX, ADSIGRP_SYM_VERSION,
                    ADSIGRP_SUMUP_READ, ADSIGRP_SUMUP_WRITE, ADSIGRP_SUMUP_READWRITE,
-                   SymbolInfo, encode_symbol_entry
+                   SymbolInfo, encode_symbol_entry, AMS_HEADER_SIZE,
+                   TlsConnectInfo, encode_tls_connect_info, TLS_CONNECT_INFO_SIZE,
+                   TLSFLAG_RESPONSE, TLSFLAG_AMS_ALLOWED, decode_ams_length,
+                   _TLSSession, _TLSFailure, _ssl_ctx, _ssl_ctx_free, _tls_free!,
+                   _tls_handshake!, _tls_read_exact!, _tls_send, _SSL_OP_NO_RENEGOTIATION
+
+const libssl = BeckhoffADS.libssl
 
 # ADS return codes (numbers from src/errors.jl)
 const ERR_TARGETPORTNOTFOUND = 0x0006
@@ -78,8 +86,21 @@ Running mock server. Mutable fields for fault injection:
 - broken responses: see [`inject!`](@ref); "black hole" (accepts, never responds):
   `drop_responses = true`
 
+Secure ADS mode (`start(; psk)`), fields:
+
+- `tls_error::UInt8`: error code in the `TlsConnectInfo` response (≠ 0: the server closes
+  the connection after sending it)
+- `tls_flags::UInt16`: flags of the response (default Response | AmsAllowed)
+- `tls_response`: `nothing` or raw bytes sent instead of the `TlsConnectInfo` response
+  (the server closes the connection after sending them)
+- `tls_close_after_handshake::Bool`: close right after the TLS handshake
+- `tls_ciphers`: OpenSSL cipher list of the server
+
 Counters and capture: `request_count`, `accept_count`, `frames` (the last
-`max_frames` received raw frames, including the AMS/TCP header).
+`max_frames` received raw frames, including the AMS/TCP header; in Secure ADS mode the
+header is not on the wire and is added for the record). Secure ADS mode:
+`tls_requests` (raw `TlsConnectInfo` requests), `tls_identities` (PSK identity of each
+handshake), `tls_failures` (text of failed handshakes).
 """
 mutable struct Server
     netid::AmsNetId
@@ -98,7 +119,7 @@ mutable struct Server
     next_handle::UInt32
     next_symoffset::UInt32
     symversion::UInt8
-    clients::Vector{TCPSocket}
+    clients::Vector{Any}            # _PlainConn or _TLSConn
     tasks::Vector{Task}
     accept_task::Union{Task,Nothing}
     running::Bool
@@ -115,12 +136,22 @@ mutable struct Server
     fault::Symbol
     fault_n::Int
     fault_arg::Any
-    held::Union{Nothing,Tuple{TCPSocket,Vector{UInt8}}}
+    held::Union{Nothing,Tuple{Any,Vector{UInt8}}}
+    # Secure ADS
+    psk::Union{Nothing,PSK}
+    tls_error::UInt8
+    tls_flags::UInt16
+    tls_response::Union{Nothing,Vector{UInt8}}
+    tls_close_after_handshake::Bool
+    tls_ciphers::String
     # Observation
     accept_count::Int
     request_count::Int
     frames::Vector{Vector{UInt8}}
     max_frames::Int
+    tls_requests::Vector{Vector{UInt8}}
+    tls_identities::Vector{String}
+    tls_failures::Vector{String}
 end
 
 "First assigned symbol handle (minus 1); `restart!` starts counting from here again."
@@ -128,23 +159,28 @@ const FIRST_HANDLE = UInt32(0x10000000)
 
 """
     MockServer.start(; netid = netid"5.1.2.3.1.1", port = 851, devicename = "MockPLC",
-                     version = v"3.1.4024", memsize = 65536, tcp_port = 0) -> Server
+                     version = v"3.1.4024", memsize = 65536, tcp_port = 0, psk = nothing) -> Server
 
 Starts the server on 127.0.0.1; with `tcp_port = 0` on a free port
-(`server.tcp_port`).
+(`server.tcp_port`). With `psk::PSK` it speaks Secure ADS: TLS 1.2 with that pre-shared
+key (identity compared case-insensitively), then the `TlsConnectInfo` exchange, then AMS
+packets without the AMS/TCP header.
 """
 function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
                devicename::AbstractString = "MockPLC", version::VersionNumber = v"3.1.4024",
-               memsize::Integer = 65536, tcp_port::Integer = 0)
+               memsize::Integer = 65536, tcp_port::Integer = 0,
+               psk::Union{Nothing,PSK} = nothing)
     listener = listen(ip"127.0.0.1", tcp_port)
     _, lport = getsockname(listener)
     s = Server(netid, UInt16(port), String(devicename), version, listener, Int(lport),
                ReentrantLock(), ADSSTATE_RUN, 0x0000, zeros(UInt8, memsize),
                Dict{String,MockSymbol}(), Dict{UInt32,MockSymbol}(), Set{UInt32}(),
                FIRST_HANDLE, UInt32(0x1000), 0x01,
-               TCPSocket[], Task[], nothing, true, false,
+               Any[], Task[], nothing, true, false,
                0.0, false, 0, 0.001, 500, nothing, UInt8[], false, :none, 0, nothing, nothing,
-               0, 0, Vector{UInt8}[], 100)
+               psk, 0x00, TLSFLAG_RESPONSE | TLSFLAG_AMS_ALLOWED, nothing, false,
+               BeckhoffADS.SECURE_ADS_PSK_CIPHERS,
+               0, 0, Vector{UInt8}[], 100, Vector{UInt8}[], String[], String[])
     s.accept_task = Threads.@spawn _accept_loop(s, listener)
     return s
 end
@@ -237,7 +273,7 @@ end
 
 function Base.show(io::IO, s::Server)
     print(io, "MockServer.Server(127.0.0.1:", s.tcp_port, ", ", AmsAddr(s.netid, s.port),
-          s.closed ? ", closed" : "", ')')
+          s.psk === nothing ? "" : ", Secure ADS", s.closed ? ", closed" : "", ')')
 end
 
 """
@@ -265,7 +301,7 @@ function disconnect_clients!(s::Server)
     end
     for c in socks
         try
-            close(c)
+            close(c.sock)
         catch
         end
     end
@@ -275,13 +311,15 @@ end
 """
     send_raw!(server, bytes)
 
-Sends `bytes` unchanged to all connected clients.
+Sends `bytes` unchanged to all connected clients (in Secure ADS mode as TLS data, and
+only to connections whose TLS setup has finished).
 """
 function send_raw!(s::Server, bytes::AbstractVector{UInt8})
     socks = @lock s.lock copy(s.clients)
     for c in socks
+        s.psk === nothing || c isa _TLSConn || continue
         try
-            write(c, bytes)
+            _wire_write(c, Vector{UInt8}(bytes))
         catch
         end
     end
@@ -408,6 +446,114 @@ received_frames(s::Server) = @lock s.lock copy(s.frames)
 # Network
 # ---------------------------------------------------------------------------
 
+# A client connection: plain AMS/TCP or Secure ADS.
+struct _PlainConn
+    sock::TCPSocket
+end
+
+struct _TLSConn
+    sock::TCPSocket
+    session::_TLSSession
+    plain::Vector{UInt8}     # received plaintext not yet consumed
+end
+
+_wire_write(c::_PlainConn, bytes::Vector{UInt8}) = write(c.sock, bytes)
+_wire_write(c::_TLSConn, bytes::Vector{UInt8}) = _tls_send(c.session, c.sock, bytes)
+
+# Response frames carry the AMS/TCP header; Secure ADS sends them without it.
+_wire_frame(::_PlainConn, frame::Vector{UInt8}) = frame
+_wire_frame(::_TLSConn, frame::Vector{UInt8}) = frame[AMS_TCP_HEADER_SIZE+1:end]
+
+# Reads one request: (AMS/TCP header, AMS packet).
+function _read_request(c::_PlainConn)
+    hdr = Vector{UInt8}(undef, AMS_TCP_HEADER_SIZE)
+    read!(c.sock, hdr)
+    len = decode_tcp_header(hdr; max_frame_size = SERVER_MAX_FRAME)
+    body = Vector{UInt8}(undef, len)
+    read!(c.sock, body)
+    return hdr, body
+end
+
+function _read_request(c::_TLSConn)
+    _tls_read_exact!(c.plain, c.session, c.sock, AMS_HEADER_SIZE)
+    n = decode_ams_length(view(c.plain, 1:AMS_HEADER_SIZE); max_frame_size = SERVER_MAX_FRAME)
+    _tls_read_exact!(c.plain, c.session, c.sock, n)
+    body = c.plain[1:n]
+    deleteat!(c.plain, 1:n)
+    return vcat(UInt8[0x00, 0x00], _u32le(n)), body
+end
+
+# State of one server-side TLS handshake, reachable from the OpenSSL callbacks through
+# ex_data slot 0.
+mutable struct _ServerTLS
+    const psk::PSK
+    identity::String
+end
+
+# Server PSK callback: the key for the identity the client presents (compared
+# case-insensitively, like TwinCAT's default), 0 for an unknown identity.
+function _psk_server_callback(ssl::Ptr{Cvoid}, identity::Ptr{UInt8}, key::Ptr{UInt8},
+                              max_len::Cuint)
+    p = ccall((:SSL_get_ex_data, libssl), Ptr{Cvoid}, (Ptr{Cvoid}, Cint), ssl, 0)
+    p == C_NULL && return Cuint(0)
+    st = unsafe_pointer_to_objref(p)::_ServerTLS
+    st.identity = identity == C_NULL ? "" : unsafe_string(identity)
+    lowercase(st.identity) == lowercase(st.psk.identity) || return Cuint(0)
+    k = st.psk.key
+    length(k) <= max_len || return Cuint(0)
+    GC.@preserve k unsafe_copyto!(key, pointer(k), length(k))
+    return Cuint(length(k))
+end
+
+# TLS handshake and TlsConnectInfo exchange on a new connection; `nothing` if the server
+# ends the connection here.
+function _tls_accept(s::Server, sock::TCPSocket)
+    ciphers = @lock s.lock s.tls_ciphers
+    ctx = _ssl_ctx(:server; ciphers, options = _SSL_OP_NO_RENEGOTIATION)
+    st = _ServerTLS(s.psk, "")
+    local session::_TLSSession
+    try
+        ccall((:SSL_CTX_set_psk_server_callback, libssl), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), ctx,
+              @cfunction(_psk_server_callback, Cuint, (Ptr{Cvoid}, Ptr{UInt8}, Ptr{UInt8}, Cuint)))
+        session = _TLSSession(ctx, :server, st)
+    finally
+        _ssl_ctx_free(ctx)
+    end
+    conn = _TLSConn(sock, session, UInt8[])
+    try
+        try
+            _tls_handshake!(session, sock)
+        catch e
+            e isa _TLSFailure && @lock s.lock push!(s.tls_failures, e.msg)
+            rethrow()
+        finally
+            @lock s.lock push!(s.tls_identities, st.identity)
+        end
+        err, flags, override, closeearly = @lock s.lock (s.tls_error, s.tls_flags,
+                                                         s.tls_response,
+                                                         s.tls_close_after_handshake)
+        closeearly && (_tls_free!(session); return nothing)
+        _tls_read_exact!(conn.plain, session, sock, TLS_CONNECT_INFO_SIZE)
+        len = Int(conn.plain[1]) | Int(conn.plain[2]) << 8
+        _tls_read_exact!(conn.plain, session, sock, len)
+        @lock s.lock push!(s.tls_requests, conn.plain[1:len])
+        deleteat!(conn.plain, 1:len)
+        # TwinCAT is reported to answer PSK connections with an all-zero NetId.
+        resp = override !== nothing ? override :
+               encode_tls_connect_info(TlsConnectInfo(flags, 0x01, err, netid"0.0.0.0.0.0",
+                                                      "MockPLC"))
+        _tls_send(session, sock, resp)
+        if override !== nothing || err != 0
+            _tls_free!(session)
+            return nothing
+        end
+    catch
+        _tls_free!(session)
+        rethrow()
+    end
+    return conn
+end
+
 function _accept_loop(s::Server, listener::Sockets.TCPServer)
     while true
         sock = try
@@ -420,7 +566,10 @@ function _accept_loop(s::Server, listener::Sockets.TCPServer)
             (s.running && s.listener === listener) || return false
             s.accept_count += 1
             s.accept_close && return false
-            push!(s.clients, sock)
+            # In Secure ADS mode replaced by the TLS connection after the handshake;
+            # registered right away so that `disconnect_clients!` and `stop!` also end
+            # connections that are still being set up.
+            push!(s.clients, _PlainConn(sock))
             filter!(!istaskdone, s.tasks)
             push!(s.tasks, Threads.@spawn _client_loop(s, sock))
             true
@@ -432,13 +581,18 @@ end
 
 function _client_loop(s::Server, sock::TCPSocket)
     wlock = ReentrantLock()
+    conn = nothing
     try
-        hdr = Vector{UInt8}(undef, AMS_TCP_HEADER_SIZE)
+        conn = s.psk === nothing ? _PlainConn(sock) : _tls_accept(s, sock)
+        conn === nothing && return nothing
+        if conn isa _TLSConn
+            lock(s.lock) do
+                i = findfirst(c -> c.sock === sock, s.clients)
+                i === nothing || (s.clients[i] = conn)
+            end
+        end
         while true
-            read!(sock, hdr)
-            len = decode_tcp_header(hdr; max_frame_size = SERVER_MAX_FRAME)
-            body = Vector{UInt8}(undef, len)
-            read!(sock, body)
+            hdr, body = _read_request(conn)
             h, payload = decode_ams_packet(body)
             delay, drop = lock(s.lock) do
                 s.request_count += 1
@@ -452,17 +606,17 @@ function _client_loop(s::Server, sock::TCPSocket)
                 # Delayed response in its own task so that further requests do not wait.
                 t = Threads.@spawn begin
                     sleep(delay)
-                    _send(s, sock, wlock, resp)
+                    _send(s, conn, wlock, resp)
                 end
                 @lock s.lock (filter!(!istaskdone, s.tasks); push!(s.tasks, t))
             else
-                _send(s, sock, wlock, resp)
+                _send(s, conn, wlock, resp)
             end
         end
     catch e
-        # EOF, broken frame (ProtocolError) or closed socket: close the connection, the
-        # server keeps running.
-        if !(e isa EOFError || e isa ProtocolError || e isa Base.IOError)
+        # EOF, broken frame (ProtocolError), closed socket or failed TLS handshake: close
+        # the connection, the server keeps running.
+        if !(e isa Union{EOFError,ProtocolError,Base.IOError,_TLSFailure})
             @error "MockServer: error in the client task" exception = (e, catch_backtrace())
         end
     finally
@@ -470,7 +624,8 @@ function _client_loop(s::Server, sock::TCPSocket)
             close(sock)
         catch
         end
-        @lock s.lock filter!(c -> c !== sock, s.clients)
+        conn isa _TLSConn && _tls_free!(conn.session)
+        @lock s.lock filter!(c -> c.sock !== sock, s.clients)
     end
     return nothing
 end
@@ -491,15 +646,15 @@ function _patch_u32!(frame::Vector{UInt8}, pos::Int, arg)
     return frame
 end
 
-function _send(s::Server, sock::TCPSocket, wlock::ReentrantLock, frame::Vector{UInt8})
+function _send(s::Server, conn, wlock::ReentrantLock, frame::Vector{UInt8})
     frag, pause, fault, arg, held = lock(s.lock) do
         f, a = _take_fault!(s)
         h = nothing
-        if f !== :glue && s.held !== nothing && s.held[1] === sock
+        if f !== :glue && s.held !== nothing && s.held[1] === conn
             h = s.held[2]
             s.held = nothing
         end
-        f === :glue && (s.held = (sock, frame))
+        f === :glue && (s.held = (conn, frame))
         (s.fragment, s.fragment_pause, f, a, h)
     end
     fault === :glue && return nothing
@@ -515,20 +670,21 @@ function _send(s::Server, sock::TCPSocket, wlock::ReentrantLock, frame::Vector{U
     elseif fault === :target
         frame[7] ⊻= 0xff
     end
-    held === nothing || (frame = vcat(held, frame))
+    frame = _wire_frame(conn, frame)
+    held === nothing || (frame = vcat(_wire_frame(conn, held), frame))
     try
         lock(wlock) do
             if fault === :cut
-                write(sock, frame[1:min(Int(arg), length(frame))])
-                close(sock)
+                _wire_write(conn, frame[1:min(Int(arg), length(frame))])
+                close(conn.sock)
             elseif frag > 0
                 for i in 1:frag:length(frame)
-                    write(sock, frame[i:min(i + frag - 1, length(frame))])
+                    _wire_write(conn, frame[i:min(i + frag - 1, length(frame))])
                     i + frag <= length(frame) && (pause > 0 ? sleep(pause) : yield())
                 end
             else
-                write(sock, frame)
-                fault === :duplicate && write(sock, frame)
+                _wire_write(conn, frame)
+                fault === :duplicate && _wire_write(conn, frame)
             end
         end
     catch

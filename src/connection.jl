@@ -1,10 +1,11 @@
 # ADSConnection: connection to an ADS device (NetId + AMS port) over a transport.
 
 """
-    ADSConnection(netid, port = Ports.PLC_TC3; host, tcp_port = ADS_TCP_PORT, timeout = Second(5),
+    ADSConnection(netid, port = Ports.PLC_TC3; host, tcp_port, timeout = Second(5),
                   string_encoding = :windows1252, local_netid = nothing,
                   local_port = rand(30000:32767), connect_timeout = Second(5), debug = false,
-                  reconnect = true, reconnect_delay = Second(1), reconnect_after_timeouts = 3)
+                  reconnect = true, reconnect_delay, reconnect_after_timeouts = 3,
+                  psk = nothing, tls_hostname = nothing)
     ADSConnection(transport::AbstractTransport, target::AmsAddr; timeout = Second(5),
                   string_encoding = :windows1252, transport_factory = nothing,
                   reconnect = transport_factory !== nothing, reconnect_delay = Second(1),
@@ -12,13 +13,27 @@
     ADSConnection(f, args...; kwargs...)
 
 Connection to the ADS device `netid` (`AmsNetId` or string) with AMS port `port`.
-`host` (required) is the target machine (name or IP), `tcp_port` its AMS/TCP port.
+`host` (required) is the target machine (name or IP), `tcp_port` its TCP port
+(default `ADS_TCP_PORT` = 48898, with `psk` `SECURE_ADS_TCP_PORT` = 8016).
 `timeout` applies to every request (seconds as `Real` or `Dates.FixedPeriod`), see
 [`timeout!`](@ref). `string_encoding` (`:windows1252` or `:utf8`) is the
 string encoding of STRING variables and symbol names; it must match the setting of the
 PLC. `local_netid`, `local_port`, `connect_timeout` and `debug` are passed to
 [`TCPTransport`](@ref). The first connection is established in the constructor; if that
 fails, the constructor throws (see [`isdisconnected`](@ref)).
+
+# Secure ADS
+
+With `psk = PSK(identity, password)` (see [`PSK`](@ref)) the connection uses Secure ADS
+with a pre-shared key over [`TLSTransport`](@ref) instead of plain AMS/TCP; `tls_hostname`
+is passed to it and is only allowed together with `psk`.
+Reconnecting works the same way. TwinCAT is reported to reject PSK connections that
+arrive in quick succession, so `reconnect_delay` defaults to 5 s with `psk`
+(`SECURE_ADS_RECONNECT_DELAY`) instead of 1 s. With `psk`, `local_netid` can be any
+NetId but must differ from the NetId of a TwinCAT installation on the same computer
+(see [`TLSTransport`](@ref)).
+Tested against TwinCAT 3.1.4026 for connecting, reading and reconnecting; writing over
+Secure ADS is unverified on hardware.
 
 The connection caches symbol information and handles for access by name
 (see [`symbolinfo`](@ref), [`ADSSymbol`](@ref)); `close` releases the handles.
@@ -31,15 +46,16 @@ bulk access, [`SymbolGroup`](@ref)) go through the same path and behave as follo
 - If the TCP connection is already known to be disconnected before sending, it first
   reconnects and then sends the request normally. If the reconnect fails, the call
   throws an error with `isdisconnected(e) == true`.
-- A connection that drops while no request is running is noticed within about a second
-  (see [`TCPTransport`](@ref)). A request sent before that is the one that notices the
-  disconnect and is treated like a request in flight.
+- A connection that the peer closes is noticed right away, also while no request is
+  running (see [`TCPTransport`](@ref)). A connection that breaks without the peer
+  closing it (cable pulled) is noticed by the next request, which then fails like a
+  request in flight (timeout, see `reconnect_after_timeouts`).
 - A request that was **in flight** when the connection dropped is **never** repeated
   (a write could otherwise be executed twice). It throws the connection error
   (`isdisconnected`); only the next call reconnects. This applies uniformly to pure
   reads and `SymbolGroup` as well: one cycle fails, the next one works again.
-- `reconnect_delay` (seconds or `Dates.FixedPeriod`, ≥ 0) is the minimum interval after
-  a failed connection attempt. Before it has elapsed, a call throws an `isdisconnected`
+- `reconnect_delay` (seconds or `Dates.FixedPeriod`, ≥ 0; default 1 s, with `psk` 5 s)
+  is the minimum interval after a failed connection attempt. Before it has elapsed, a call throws an `isdisconnected`
   error immediately and without network access. This way a call takes at most about
   `connect_timeout` in the failure case (or `timeout` for the request itself).
 - After `reconnect_after_timeouts` consecutive timeouts (0x745) without a single
@@ -133,7 +149,7 @@ end
 
 function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Ports.PLC_TC3;
                        host::Union{AbstractString,IPAddr},
-                       tcp_port::Integer = ADS_TCP_PORT,
+                       tcp_port::Union{Nothing,Integer} = nothing,
                        timeout::Union{Real,Dates.FixedPeriod} = Second(5),
                        string_encoding::Symbol = :windows1252,
                        local_netid::Union{Nothing,AmsNetId,AbstractString} = nothing,
@@ -141,20 +157,31 @@ function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Po
                        connect_timeout::Union{Real,Dates.FixedPeriod} = Second(5),
                        debug::Bool = false,
                        reconnect::Bool = true,
-                       reconnect_delay::Union{Real,Dates.FixedPeriod} = Second(1),
-                       reconnect_after_timeouts::Union{Nothing,Integer} = 3)
+                       reconnect_delay::Union{Nothing,Real,Dates.FixedPeriod} = nothing,
+                       reconnect_after_timeouts::Union{Nothing,Integer} = 3,
+                       psk::Union{Nothing,PSK} = nothing,
+                       tls_hostname::Union{Nothing,AbstractString} = nothing)
     target = AmsAddr(netid isa AmsNetId ? netid : AmsNetId(netid), port)
+    psk === nothing && tls_hostname !== nothing &&
+        throw(ArgumentError("tls_hostname requires `psk` (Secure ADS)"))
+    port_tcp = tcp_port !== nothing ? tcp_port : psk === nothing ? ADS_TCP_PORT : SECURE_ADS_TCP_PORT
     secs = _seconds(timeout)        # check before connecting
     _check_encoding(string_encoding)
-    delay = _seconds0(reconnect_delay)
+    delay = _seconds0(reconnect_delay !== nothing ? reconnect_delay :
+                      psk === nothing ? Second(1) : SECURE_ADS_RECONNECT_DELAY)
     after = _check_after_timeouts(reconnect_after_timeouts)
     # Local address stays the same across all reconnects: a derived NetId is fixed on the
     # first connect. Accessing `nid` is safe because at most one connection attempt runs
     # at a time.
     nid = Ref{Union{Nothing,AmsNetId,AbstractString}}(local_netid)
     factory = function (cancel)
-        t = TCPTransport(host, tcp_port; local_netid = nid[], local_port, connect_timeout,
+        t = if psk === nothing
+            TCPTransport(host, port_tcp; local_netid = nid[], local_port, connect_timeout,
                          debug, _cancel = cancel)
+        else
+            TLSTransport(host, port_tcp; psk, local_netid = nid[], local_port, connect_timeout,
+                         debug, tls_hostname, _cancel = cancel)
+        end
         nid[] = local_address(t).netid
         return t
     end
@@ -421,7 +448,7 @@ end
 
 # Closes a transport with a reason (for the error messages of waiting requests).
 _abort!(t::AbstractTransport, ::AbstractString) = close(t)
-function _abort!(t::TCPTransport, reason::AbstractString)
+function _abort!(t::_StreamTransport, reason::AbstractString)
     _shutdown!(t, reason)
     close(t)
 end

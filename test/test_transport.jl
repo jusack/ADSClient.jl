@@ -248,7 +248,7 @@ end
     @test_throws ArgumentError TCPTransport("127.0.0.1", port; connect_timeout = -1)
 end
 
-@testitem "Transport: reading by requests and while idle" tags = [:integration] setup = [MockSetup] begin
+@testitem "Transport: overlapping requests, timeouts, close while idle" tags = [:integration] setup = [MockSetup] begin
     using BeckhoffADS: request, isdisconnected, istimeout
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -266,22 +266,22 @@ end
             server.drop_responses = false
             return task
         end
-        settled(t) = MockSetup.waitfor(() -> !t.reading && isempty(t.pending))
+        settled(t) = MockSetup.waitfor(() -> isempty(t.pending))
 
-        # The request that reads finishes first; the other one continues to read.
+        # The earlier request finishes first.
         t = MockSetup.transport(server)
         a = start(t; delay = 0.2)
         b = start(t; delay = 0.6)
         @test fetch(a) < fetch(b)
         @test settled(t)
 
-        # The request that reads is the slower one; it delivers the other response.
+        # The earlier request is the slower one.
         a = start(t; delay = 0.6)
         b = start(t; delay = 0.1)
         @test fetch(b) < fetch(a)
         @test settled(t)
 
-        # The request that reads times out; the other one still gets its response.
+        # The earlier request times out; the other one still gets its response.
         a = start(t; timeout = 0.2, drop = true)
         b = start(t; delay = 0.6)
         @test istimeout(fetch(a))
@@ -289,17 +289,19 @@ end
         @test settled(t)
         @test length(request(t, tgt, 4, UInt8[]; timeout = 1)) == 8
 
-        # A connection closed by the peer while idle is noticed without a request ...
+        # A connection closed by the peer while idle is noticed right away ...
         MockServer.disconnect_clients!(server)
-        @test MockSetup.waitfor(() -> !isopen(t), 3.0)
-        @test !isopen(t.idlecheck)
+        @test MockSetup.waitfor(() -> !isopen(t), 0.5)
+        @test MockSetup.waitfor(() -> istaskdone(t.reader), 1.0)
+        @test t.closereason == "connection closed by peer"
         close(t)
 
-        # ... and a request that comes first fails with the connection error.
+        # ... and a request in flight at that moment fails with the connection error.
         t = MockSetup.transport(server)
         request(t, tgt, 4, UInt8[]; timeout = 1)
+        a = start(t; drop = true)
         MockServer.disconnect_clients!(server)
-        e = catcherr(() -> request(t, tgt, 4, UInt8[]; timeout = 5))
+        e = fetch(a)
         @test e isa ADSError && isdisconnected(e)
         @test !isopen(t)
         close(t)
