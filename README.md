@@ -4,8 +4,9 @@ Native Julia implementation of the ADS protocol (Automation Device Specification
 for communicating with remote TwinCAT 3 controllers. No binary dependencies;
 runs wherever Julia runs.
 
-> **Status:** under development. So far only tested against a mock server,
-> **unverified on hardware**.
+> **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
+> name and sum reads have been tested against TwinCAT 3.1.4026; everything else has only
+> been tested against a mock server and is **unverified on hardware**.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
@@ -74,10 +75,11 @@ the TLS side (`tls_hostname`, `tls_ciphers`, `tls_security_level`, `tls_minimal_
 are described in the docstring of `BeckhoffADS.TLSTransport`. TLS is provided by
 OpenSSL through OpenSSL_jll.
 
-Status: works against the test suite's mock server and OpenSSL's own TLS server;
-**unverified on hardware**. Beckhoff does not document the exchange after the TLS
-handshake; it follows two open-source implementations (see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). TwinCAT is reported to reject PSK
+Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
+symbol name, sum read, reconnect); writing over Secure ADS is **unverified on
+hardware**. That controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and
+rejects the SHA-1 suites. Beckhoff does not document the exchange after the TLS handshake; it
+follows two open-source implementations (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). TwinCAT is reported to reject PSK
 connections that arrive in quick succession, so with `psk` the default
 `reconnect_delay` is 5 s instead of 1 s. Certificate-based Secure ADS (self-signed or own CA) is not implemented.
 
@@ -91,8 +93,9 @@ Still open:
 
 - Reference tests against Beckhoff's C library (client and mock server share
   the same protocol code and author).
-- Acceptance testing on hardware against a TwinCAT 3 controller. The affected places
-  are marked "unverified on hardware" in the code.
+- Acceptance testing on hardware against a TwinCAT 3 controller beyond the Secure ADS
+  reads listed above. The affected places are marked "unverified on hardware" in the
+  code.
 - Symbol and data type upload, structs, UDP routes, notifications.
 
 ## Tests

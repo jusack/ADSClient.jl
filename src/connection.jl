@@ -32,7 +32,8 @@ with a pre-shared key over [`TLSTransport`](@ref) instead of plain AMS/TCP; `tls
 Reconnecting works the same way. TwinCAT is reported to reject PSK connections that
 arrive in quick succession, so `reconnect_delay` defaults to 5 s with `psk`
 (`SECURE_ADS_RECONNECT_DELAY`) instead of 1 s.
-Unverified on hardware.
+Tested against TwinCAT 3.1.4026 for connecting, reading and reconnecting; writing over
+Secure ADS is unverified on hardware.
 
 The connection caches symbol information and handles for access by name
 (see [`symbolinfo`](@ref), [`ADSSymbol`](@ref)); `close` releases the handles.

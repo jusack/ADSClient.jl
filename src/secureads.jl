@@ -6,7 +6,9 @@
 # without the AMS/TCP header follow the description in kevinherron/beckhoff-secure-ads
 # (commit 4689d41), © Kevin Herron, MIT; the checks of the response (Response and
 # AmsAllowed flags, lengths up to 512 bytes) follow jensmaen/libads-client, MIT.
-# Unverified on hardware: everything in this file that concerns the PLC's side.
+# Tested against TwinCAT 3.1.4026: PSK derivation, cipher negotiation, the
+# TlsConnectInfo exchange (the response carries NetId 0.0.0.0.0.0, which is not
+# checked) and AMS packets without the AMS/TCP header.
 
 """
     PSK(identity::AbstractString, password::AbstractString)
@@ -217,21 +219,22 @@ for [`TCPTransport`](@ref).
 - `psk`: identity and key, see [`PSK`](@ref).
 - `local_netid`, `local_port`, `connect_timeout`, `max_frame_size`, `debug`: as for
   `TCPTransport`. `connect_timeout` covers the TCP connection, the TLS handshake and the
-  `TlsConnectInfo` exchange together. Which local NetId the PLC expects with PSK is
-  unverified on hardware (the PSK entry is the route, so probably any).
+  `TlsConnectInfo` exchange together. Whether the PLC requires a particular local NetId
+  with PSK is unverified on hardware.
 - `tls_hostname`: name sent in `TlsConnectInfo` (at most 32 bytes of Windows-1252);
   default: the computer name, reduced to letters, digits, `-`, `_` and `.` and to 31
   characters.
 - `tls_ciphers`: OpenSSL cipher list (TLS 1.2 names); default the four pure-PSK
-  AES-CBC suites that TwinCAT is reported to accept.
+  AES-CBC suites. TwinCAT 3.1.4026 negotiates PSK-AES256-CBC-SHA384 or
+  PSK-AES128-CBC-SHA256 and rejects the two SHA-1 suites.
 - `tls_security_level`: OpenSSL security level (0–5) for this connection only;
   `nothing` keeps OpenSSL's default (2). Levels 0–2 allow the pure-PSK suites; level 3
   and above forbid them (no forward secrecy), and the handshake then fails with
   "no ciphers available".
 - `tls_minimal_hello = true`: leaves the extended-master-secret, encrypt-then-MAC and
   session-ticket extensions out of the ClientHello. One of the two reference
-  implementations reports that TwinCAT rejects ClientHellos with such extensions, the
-  other sends them; which is right is unverified on hardware.
+  implementations reports that TwinCAT rejects ClientHellos with such extensions;
+  TwinCAT 3.1.4026 accepts them and negotiates extended master secret.
 
 Renegotiation is refused. Errors while connecting are `ADSError`s that state the cause:
 a failed TLS handshake (with OpenSSL's error text; usually a wrong identity or key),
