@@ -24,9 +24,12 @@ const _NO_DTINFO_CODES = (0x0710, 0x070C, 0x0701, 0x0702)
 
 const _RE_POINTER = r"^(POINTER|REFERENCE)\s+TO\s"i
 
+# Unverified on hardware: which of these name forms and flags TwinCAT reports for pointer,
+# reference and interface members.
 _ispointer(typename::AbstractString) = occursin(_RE_POINTER, strip(typename))
 _ispointer(dt::DataTypeInfo) =
-    _ispointer(dt.name) || dt.flags & (_DTFLAG_REFERENCETO | _DTFLAG_PLCPOINTERTYPE) != 0
+    _ispointer(dt.name) ||
+    dt.flags & (_DTFLAG_REFERENCETO | _DTFLAG_TCCOMIFACEPTR | _DTFLAG_PLCPOINTERTYPE) != 0
 
 """
     _build_type(lookup, typename, size, path; toplevel = false) -> PLCType
@@ -104,6 +107,7 @@ function _build_type(lookup, typename::AbstractString, size::Int, path::String,
         return _build_struct(lookup, dt, path, depth)
     elseif !isempty(dt.typename)
         # Alias or enum (the enum's base type; values are read as integers).
+        # Unverified on hardware: that TwinCAT reports the enum's base type here.
         return _build_type(lookup, dt.typename, size, path, false, depth + 1)
     elseif size == 0
         return PLCStruct((), 0; name = dt.name)       # empty struct
@@ -142,7 +146,9 @@ end
 
 # Data type information for `name` from the cache or the PLC. Requests are bound to
 # connection `conngen`. Device errors, connection errors and broken entries
-# (ProtocolError) are thrown.
+# (ProtocolError) are thrown. The name is sent without a null byte, as for symbol names.
+# Unverified on hardware: that TwinCAT accepts the name without a null byte and answers
+# with the read length DATATYPEINFO_READLEN.
 function _fetch_datatype(plc::ADSConnection, name::AbstractString, conngen::Int)
     key = _symkey(name)
     cached, gen = lock(plc.lock) do

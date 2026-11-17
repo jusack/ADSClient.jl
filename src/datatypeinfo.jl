@@ -13,6 +13,7 @@
 # `subItems` entries of the same layout, each with its own entryLength. Further data up
 # to entryLength (type GUID, copy mask, method, attribute and enum information, selected
 # by flags) is skipped here: member layout, arrays, aliases and enums need none of it.
+# Unverified on hardware: the whole layout (the mock server uses the same encoder).
 
 "Size of the fixed header of an `AdsDatatypeEntry` in bytes."
 const DATATYPE_ENTRY_HEADER_SIZE = 42
@@ -21,6 +22,7 @@ const DATATYPE_ENTRY_HEADER_SIZE = 42
 const _DTFLAG_REFERENCETO = UInt32(0x0000_0004)
 const _DTFLAG_BITVALUES = UInt32(0x0000_0020)
 const _DTFLAG_PROPITEM = UInt32(0x0000_0040)
+const _DTFLAG_TCCOMIFACEPTR = UInt32(0x0000_0400)
 const _DTFLAG_STATIC = UInt32(0x0002_0000)
 const _DTFLAG_PLCPOINTERTYPE = UInt32(0x0080_0000)
 
