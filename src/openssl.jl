@@ -50,7 +50,7 @@ function _ssl_error_queue()
         code == 0 && break
         ccall((:ERR_error_string_n, libcrypto), Cvoid, (Culong, Ptr{UInt8}, Csize_t),
               code, buf, length(buf))
-        push!(msgs, unsafe_string(pointer(buf)))
+        push!(msgs, GC.@preserve(buf, unsafe_string(pointer(buf))))
     end
     return join(msgs, "; ")
 end
