@@ -29,7 +29,9 @@ with a pre-shared key over [`TLSTransport`](@ref) instead of plain AMS/TCP; `tls
 is passed to it and is only allowed together with `psk`.
 Reconnecting works the same way. TwinCAT is reported to reject PSK connections that
 arrive in quick succession, so `reconnect_delay` defaults to 5 s with `psk`
-(`SECURE_ADS_RECONNECT_DELAY`) instead of 1 s.
+(`SECURE_ADS_RECONNECT_DELAY`) instead of 1 s. With `psk`, `local_netid` can be any
+NetId but must differ from the NetId of a TwinCAT installation on the same computer
+(see [`TLSTransport`](@ref)).
 Tested against TwinCAT 3.1.4026 for connecting, reading and reconnecting; writing over
 Secure ADS is unverified on hardware.
 

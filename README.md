@@ -74,6 +74,13 @@ reconnect) works as without TLS. `PSK(identity, key::Vector{UInt8})` takes a raw
 `tls_hostname` sets the name sent to the controller (default: the computer name). TLS is
 provided by OpenSSL through OpenSSL_jll.
 
+With a pre-shared key the controller needs no route for this computer, and the local
+AMS NetId (`local_netid`) can be any NetId. It must differ from the NetId of a TwinCAT
+installation (e.g. XAE) on the same computer: the default, the local IP address plus
+`.1.1`, is usually that NetId too. If both use the same NetId, TwinCAT on this computer
+can no longer connect to the controller until the controller's TwinCAT runtime is
+restarted. Example: `ADSConnection(...; psk, local_netid = "192.168.0.20.1.2")`.
+
 Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
 symbol name, sum read, reconnect); writing over Secure ADS is **unverified on
 hardware**. That controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and

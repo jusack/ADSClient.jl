@@ -100,7 +100,7 @@ other characters use `BECKHOFF_ADS_PSK_HEX`.
 | `BECKHOFF_ADS_PSK_PASSWORD` / `BECKHOFF_ADS_PSK_HEX` | one required | password, or the 32-byte key as hex |
 | `BECKHOFF_ADS_PORT` | 851 | AMS port of the PLC runtime |
 | `BECKHOFF_ADS_TCP_PORT` | 8016 | TCP port of Secure ADS |
-| `BECKHOFF_ADS_LOCAL_NETID` | local IPv4 + `.1.1` | AMS NetId this machine uses; required if the machine has several IPv4 addresses |
+| `BECKHOFF_ADS_LOCAL_NETID` | local IPv4 + `.1.1` | AMS NetId this machine uses; any NetId works, but it must differ from the NetId of TwinCAT/XAE on this machine (the default usually equals it); required if the machine has several IPv4 addresses |
 | `BECKHOFF_ADS_LOCAL_PORT` | 32905 | source AMS port (step 2) |
 | `BECKHOFF_ADS_LOCAL_HOSTNAME` | computer name | host name sent in TlsConnectInfo (step 2) |
 | `BECKHOFF_ADS_SYMBOLS` | none | comma-separated PLC symbols for step 4, e.g. `MAIN.x,MAIN.y` |

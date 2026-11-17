@@ -217,8 +217,11 @@ for [`TCPTransport`](@ref).
 - `psk`: identity and key, see [`PSK`](@ref).
 - `local_netid`, `local_port`, `connect_timeout`, `max_frame_size`, `debug`: as for
   `TCPTransport`. `connect_timeout` covers the TCP connection, the TLS handshake and the
-  `TlsConnectInfo` exchange together. Whether the PLC requires a particular local NetId
-  with PSK is unverified on hardware.
+  `TlsConnectInfo` exchange together. With PSK the PLC needs no route, and `local_netid`
+  can be any NetId, but it must differ from the NetId of a TwinCAT installation on the
+  same computer (the default, the local IP address plus `.1.1`, usually equals it).
+  With the same NetId, TwinCAT on this computer cannot connect to the PLC again until
+  the PLC's TwinCAT runtime is restarted.
 - `tls_hostname`: name sent in `TlsConnectInfo` (at most 32 bytes of Windows-1252);
   default: the computer name, reduced to letters, digits, `-`, `_` and `.` and to 31
   characters.
