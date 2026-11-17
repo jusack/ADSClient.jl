@@ -113,6 +113,7 @@ mutable struct ADSConnection
     last_error::Any                # its error (or nothing)
     timeouts::Int                  # consecutive 0x745 on the current transport
     reconnects::Int                # successful reconnects
+    const notifications::Any       # `_Notifications`: subscriptions (notifications.jl)
 
     # Only inner constructor (suppresses the default constructors, which would otherwise be
     # ambiguous with the do-block method). `_factory` is internal (form with `host`).
@@ -129,11 +130,13 @@ mutable struct ADSConnection
         reconnect && factory === nothing && throw(ArgumentError(
             "reconnect = true requires `transport_factory` (or the form with `host`)"))
         lk = ReentrantLock()
-        return new(transport, target, lk, Threads.Condition(lk), _seconds(timeout), false,
-                   _check_encoding(string_encoding), Dict{String,_SymEntry}(), 0,
-                   factory, reconnect, _seconds0(reconnect_delay),
-                   _check_after_timeouts(reconnect_after_timeouts),
-                   1, false, nothing, -Inf, nothing, 0, 0)
+        plc = new(transport, target, lk, Threads.Condition(lk), _seconds(timeout), false,
+                  _check_encoding(string_encoding), Dict{String,_SymEntry}(), 0,
+                  factory, reconnect, _seconds0(reconnect_delay),
+                  _check_after_timeouts(reconnect_after_timeouts),
+                  1, false, nothing, -Inf, nothing, 0, 0, _Notifications())
+        _install_sink!(plc, transport, 1)
+        return plc
     end
 end
 
@@ -204,7 +207,8 @@ end
     close(plc::ADSConnection)
 
 Closes the connection and its transport. Idempotent and callable from any task.
-Beforehand, all cached symbol handles are released with a short timeout (no network
+Beforehand, all subscriptions are closed (see [`subscribe`](@ref)), their notifications
+deleted and all cached symbol handles released with a short timeout (no network
 access if already disconnected). If the device rejects the release or does not answer,
 `close` logs a warning and closes the connection anyway. A running connection attempt is
 aborted; `close` returns only once it has finished. Afterwards it never reconnects, and
@@ -221,6 +225,7 @@ function Base.close(plc::ADSConnection)
     end
     cancel === nothing || _cancel!(cancel)
     try
+        wasclosed || _close_subscriptions!(plc, t, gen, min(secs, CLOSE_RELEASE_TIMEOUT))
         if !wasclosed && !isempty(handles) && isopen(t)
             try
                 _release_handles(plc, handles; timeout = min(secs, CLOSE_RELEASE_TIMEOUT),
@@ -421,6 +426,7 @@ function _connect!(plc::ADSConnection, old::AbstractTransport, cancel::_ConnectC
                 plc.last_error = nothing
                 empty!(plc.symcache)
                 plc.symgen += 1
+                _install_sink!(plc, newt, plc.conngen)
                 true
             end
             if !installed
@@ -443,6 +449,7 @@ function _connect!(plc::ADSConnection, old::AbstractTransport, cancel::_ConnectC
         end
     end
     newt === nothing && throw(_as_disconnected(err, context))
+    notify(_hub(plc).event)     # the subscriptions are registered again on `newt`
     return newt
 end
 
