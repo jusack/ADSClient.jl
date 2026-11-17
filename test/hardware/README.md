@@ -104,6 +104,8 @@ other characters use `BECKHOFF_ADS_PSK_HEX`.
 | `BECKHOFF_ADS_LOCAL_PORT` | 32905 | source AMS port (step 2) |
 | `BECKHOFF_ADS_LOCAL_HOSTNAME` | computer name | host name sent in TlsConnectInfo (step 2) |
 | `BECKHOFF_ADS_SYMBOLS` | none | comma-separated PLC symbols for step 4, e.g. `MAIN.x,MAIN.y` |
+| `BECKHOFF_ADS_STRUCT_SYMBOLS` | none | comma-separated variables of a STRUCT type for step 4, e.g. `MAIN.stData` (see below) |
+| `BECKHOFF_ADS_STRUCT_WRITE` | unset | `1`: in step 4, write each struct back unchanged and read it again |
 | `BECKHOFF_ADS_RECONNECT_PAUSE` | 5 | seconds between connections (TwinCAT may refuse PSK connections that follow each other quickly) |
 | `BECKHOFF_ADS_PROBE_TIMEOUT` | 15 (step 1), 10 (step 2) | seconds per handshake / per answer |
 | `BECKHOFF_ADS_SMOKE_CYCLES`, `BECKHOFF_ADS_SMOKE_HZ` | 20, 2 | timed loop in step 4 |
@@ -140,6 +142,17 @@ julia --project=. test/hardware/smoke_secure.jl > smoke_report.txt
 
 `probe_raw.jl --skip-header-test` leaves out the second connection (the frame with
 AMS/TCP header). All scripts exit with status 1 on failure and print the reason.
+
+### Struct variables (step 4, optional)
+
+With `BECKHOFF_ADS_STRUCT_SYMBOLS`, step 4 checks the struct support for each listed
+variable: its symbol information, the data type information of its type, a read that must
+return a `NamedTuple` (or an array of them) and whose raw bytes match the symbol size, and
+a sum read of all of them. Pick variables that cover nested structs, arrays of structs, an
+enum member and padding (e.g. a BOOL followed by an LREAL). With
+`BECKHOFF_ADS_STRUCT_WRITE=1` each value is also written back unchanged and read again;
+only use it for variables the PLC program does not change while the script runs. Compare
+the printed values with the online view in XAE.
 
 ## What to send back
 
