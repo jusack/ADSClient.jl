@@ -255,8 +255,7 @@ mutable struct TLSTransport <: _StreamTransport
     closereason::String
     dropped::Int
     notification_sink::Any
-    reading::Bool
-    idlecheck::Union{Timer,Nothing}
+    reader::Union{Task,Nothing}
     const session::_TLSSession
     const identity::String          # PSK identity
     const protocol::String          # negotiated, e.g. "TLSv1.2"
@@ -317,7 +316,7 @@ function TLSTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = SE
         proto, cipher = _tls_negotiated(session)
         t = TLSTransport(sock, hoststr, Int(tcp_port), laddr, Int(max_frame_size), debug,
                          ReentrantLock(), Dict{UInt32,_Pending}(), extra, UInt32(0), true, "",
-                         0, nothing, false, nothing, session, psk.identity, proto, cipher, info)
+                         0, nothing, nothing, session, psk.identity, proto, cipher, info)
         ok = true
     finally
         if !ok
@@ -326,7 +325,7 @@ function TLSTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = SE
         end
     end
     debug && @info "Secure ADS connected" host = hoststr protocol = t.protocol cipher = t.cipher remote = info
-    t.idlecheck = Timer(_ -> _idle_check(t), _IDLE_CHECK_INTERVAL; interval = _IDLE_CHECK_INTERVAL)
+    _start_reader!(t)
     return t
 end
 

@@ -11,7 +11,7 @@
 # closes the connection (Beckhoff skips it); waiting requests are not tracked in slots per
 # port but in a dict invoke id -> request; responses whose target address is not our own
 # AMS address are discarded (Beckhoff checks only the target port); the socket is read by
-# the task of a waiting request instead of by a dedicated thread.
+# a dedicated task per connection instead of a thread.
 # Unverified on hardware: that TwinCAT always sets the target to exactly the source address
 # of the request.
 
@@ -126,8 +126,8 @@ end
 
 # A transport over one TCP socket that carries AMS packets. Subtypes have the fields
 # `sock`, `host`, `tcp_port`, `local_addr`, `max_frame_size`, `debug`, `lock`, `pending`,
-# `rxbuf`, `next_invoke`, `open`, `closereason`, `dropped`, `notification_sink`, `reading`
-# and `idlecheck` (see the field comments of `TCPTransport`) and implement
+# `rxbuf`, `next_invoke`, `open`, `closereason`, `dropped`, `notification_sink` and
+# `reader` (see the field comments of `TCPTransport`) and implement
 # - `_send_frame(t, frame)`: send a frame built by `encode_frame` (with AMS/TCP header);
 # - `_take_input!(t, bytes)`: append the bytes read from the socket to `t.rxbuf` as
 #   plaintext AMS stream data;
@@ -136,36 +136,26 @@ end
 #   and its AMS packet starts after `skip` bytes;
 # - `_input_ended(t)`: `true` once the peer has ended the stream at the protocol level;
 # - `_release_wire!(t)`: free resources after the socket has been closed.
-# The socket is the only object tasks wait on (`_wait_readable`); `_take_input!` must not
-# leave received data buffered elsewhere.
+# Only the reader task (`_read_loop`) reads the socket and touches `rxbuf`. It waits on the
+# socket alone, so `_take_input!` must not leave received data buffered elsewhere.
+#
+# A task that waits for data on a `TCPSocket` must never be interrupted from outside, for
+# example by throwing an exception into it through the stream's condition: the stream code
+# in Base does not support that, and the whole process can hang. The reader therefore
+# stops only when data arrives or the socket is closed, and requests never wait on the
+# socket.
 abstract type _StreamTransport <: AbstractTransport end
 
 # A waiting request. Exactly ONE party puts exactly ONE result into `ch`: whoever removes
-# the entry from `t.pending` under `t.lock` (the task reading the socket, the timer or
-# connection teardown). Hence there is no race between response and timer. Before its
-# result, a request can receive `_Lead` once (see `_release_reading!`); with room for two
-# items `put!` never blocks.
+# the entry from `t.pending` under `t.lock` (the reader task, the timer or connection
+# teardown). Hence there is no race between response and timer, and with room for one item
+# `put!` never blocks.
 struct _Pending
     cmd::UInt16
     ch::Channel{Any}
 end
 
 struct _Timeout end
-
-# Tells a waiting request that it now holds the right to read from the socket.
-struct _Lead end
-
-# Thrown into the tasks waiting for socket data so that they look at their state again.
-struct _Wake <: Exception end
-
-# After its timeout a request repeats its wake-up at this interval (seconds) until it has
-# returned.
-const _WAKE_INTERVAL = 0.05
-
-# While no request is waiting, the socket is read for `_IDLE_CHECK_WINDOW` seconds every
-# `_IDLE_CHECK_INTERVAL` seconds.
-const _IDLE_CHECK_INTERVAL = 1.0
-const _IDLE_CHECK_WINDOW = 0.01
 
 """
     TCPTransport(host, tcp_port = ADS_TCP_PORT; local_netid = nothing, local_port = rand(30000:32767),
@@ -182,18 +172,14 @@ AMS/TCP connection to an ADS device (or its router) at `host:tcp_port`.
 
 Responses are matched to waiting requests via the invoke id; several requests from
 different tasks and threads may be outstanding at the same time. A request writes its
-frame from its own task. If no other request is reading from the socket at that moment,
-it also reads itself until its response has arrived and hands responses to other requests
-over to their tasks. On disconnect or protocol error the transport is closed and all
-waiting requests end immediately with `ADSError(0x748)` (see [`isdisconnected`](@ref)).
-The number of discarded responses (unknown or late invoke id, foreign target address) is
-in `t.dropped`. If sending a request hangs longer than its timeout (the peer no longer
-accepts data), the transport is closed.
-
-While no request is waiting, the socket is only read briefly about once per second.
-A connection that the peer closes in that state is therefore noticed up to a second
-later, or by the next request, which then fails with the connection error. The same
-delay applies to frames that arrive outside of requests (notifications, late responses).
+frame from its own task and waits for its response; one task per transport reads the
+socket and hands responses and notifications on as they arrive. On disconnect or
+protocol error the transport is closed and all waiting requests end immediately with
+`ADSError(0x748)` (see [`isdisconnected`](@ref)); a connection that the peer closes is
+noticed right away, also while no request is waiting. The number of discarded responses
+(unknown or late invoke id, foreign target address) is in `t.dropped`. If sending a
+request hangs longer than its timeout (the peer no longer accepts data), the transport is
+closed.
 """
 mutable struct TCPTransport <: _StreamTransport
     const sock::TCPSocket
@@ -204,16 +190,14 @@ mutable struct TCPTransport <: _StreamTransport
     const debug::Bool
     const lock::ReentrantLock       # protects all mutable fields below except `rxbuf`
     const pending::Dict{UInt32,_Pending}
-    # Received bytes that do not yet form a complete frame. Only the task holding the right
-    # to read (`reading`) touches it.
+    # Received bytes that do not yet form a complete frame. Only the reader task touches it.
     const rxbuf::Vector{UInt8}
     next_invoke::UInt32
     open::Bool
     closereason::String
     dropped::Int
     notification_sink::Any          # `nothing` or function (header, payload) -> Any
-    reading::Bool                   # a task holds the right to read from the socket
-    idlecheck::Union{Timer,Nothing} # runs `_idle_check`
+    reader::Union{Task,Nothing}     # runs `_read_loop`
 end
 
 function TCPTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = ADS_TCP_PORT;
@@ -240,8 +224,8 @@ function TCPTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = AD
     end
     t = TCPTransport(sock, hoststr, Int(tcp_port), AmsAddr(netid, lport), Int(max_frame_size),
                      debug, ReentrantLock(), Dict{UInt32,_Pending}(), UInt8[],
-                     UInt32(0), true, "", 0, nothing, false, nothing)
-    t.idlecheck = Timer(_ -> _idle_check(t), _IDLE_CHECK_INTERVAL; interval = _IDLE_CHECK_INTERVAL)
+                     UInt32(0), true, "", 0, nothing, nothing)
+    _start_reader!(t)
     return t
 end
 
@@ -343,9 +327,9 @@ Base.isopen(t::_StreamTransport) = @lock t.lock t.open
     set_notification_sink!(t::Union{TCPTransport,TLSTransport}, f)
 
 Registers `f(header::AmsHeader, payload::Vector{UInt8})` for incoming
-DeviceNotifications (command 8); `nothing` removes the receiver. `f` runs in the task
-that is reading from the socket at that moment (the task of a waiting request or of the
-periodic check while idle) and must return quickly (e.g. only put into a `Channel`).
+DeviceNotifications (command 8); `nothing` removes the receiver. `f` runs in the
+transport's reader task and must return quickly (e.g. only put into a `Channel`): no
+response is delivered while it runs.
 Without a receiver, notifications are discarded.
 """
 function set_notification_sink!(t::_StreamTransport, f)
@@ -379,7 +363,7 @@ function request(t::_StreamTransport, target::AmsAddr, cmd::Integer, payload::Ab
                  timeout::Union{Real,Dates.FixedPeriod} = 5, context::AbstractString = "")
     secs = _seconds(timeout)
     cmd16 = _u16(cmd, "command")
-    ch = Channel{Any}(2)
+    ch = Channel{Any}(1)
     id = lock(t.lock) do
         t.open || throw(_closed_error(t, context))
         id = _next_invoke!(t)
@@ -395,15 +379,12 @@ function request(t::_StreamTransport, target::AmsAddr, cmd::Integer, payload::Ab
     end
     t.debug && @info "ADS send" host = t.host invokeid = id cmd = Int(cmd16) frame = _hexdump(frame)
     sent = Threads.Atomic{Bool}(false)
-    # Repeats after expiry: a wake-up that arrives just before the task starts waiting for
-    # socket data has no effect, the next one does.
-    timer = Timer(secs; interval = _WAKE_INTERVAL) do _
+    timer = Timer(secs) do _
         p = _take_pending!(t, id)
         p === nothing || put!(p.ch, _Timeout())
         # Sending still hangs (send buffer full, peer is not reading): the connection is
         # unusable. Closing aborts the blocked `write`.
         sent[] || _shutdown!(t, "sending hung for longer than $(secs) s")
-        _wake_readers!(t)
     end
     try
         try
@@ -417,7 +398,7 @@ function request(t::_StreamTransport, target::AmsAddr, cmd::Integer, payload::Ab
             # `_shutdown!` ends this request with the connection error.
             _shutdown!(t, "sending failed: " * sprint(showerror, e))
         end
-        r = _await!(t, ch)
+        r = take!(ch)
         if r isa _Timeout
             throw(ADSError(0x0745, _ctx(context, "no response after $(secs) s")))
         elseif r isa ADSError
@@ -429,109 +410,35 @@ function request(t::_StreamTransport, target::AmsAddr, cmd::Integer, payload::Ab
     finally
         close(timer)
         _take_pending!(t, id)
-        # The right to read was passed to this request, but it ends without having read.
-        isready(ch) && fetch(ch) isa _Lead && _release_reading!(t)
     end
 end
 
-# Waits for the result of a request. If no other task is reading from the socket, the
-# calling task reads itself until its result is there, so that the response reaches the
-# request without a hand-off between tasks. Such a hand-off can take tens of milliseconds
-# on Windows when Julia runs more threads than there are cores available to it. Otherwise
-# the task that is reading delivers the result, or passes on the right to read.
-function _await!(t::_StreamTransport, ch::Channel{Any})
-    if !_take_reading!(t)
-        r = take!(ch)
-        r isa _Lead || return r
-    end
+# Starts the reader task of a newly constructed transport.
+function _start_reader!(t::_StreamTransport)
+    t.reader = Threads.@spawn _read_loop(t)
+    return t
+end
+
+# Reads the socket until the transport is closed: waits for data (or the end of the
+# connection), then dispatches every complete frame. A broken connection or frame closes
+# the transport, which ends all waiting requests.
+function _read_loop(t::_StreamTransport)
     try
-        while !isready(ch)
-            _wait_readable(t.sock) && _drain!(t)
+        while isopen(t)
+            eof(t.sock) && throw(EOFError())
+            _drain!(t)
         end
-    catch e
-        e isa Union{EOFError,ProtocolError,Base.IOError} || rethrow()
-        _shutdown!(t, _read_failure(e))
-    finally
-        _release_reading!(t, ch)
-    end
-    return take!(ch)
-end
-
-# The right to read from the socket and to use `t.rxbuf`; held by at most one task.
-# Not granted once the transport is closed.
-_take_reading!(t::_StreamTransport) =
-    @lock t.lock ((t.reading || !t.open) ? false : (t.reading = true))
-
-# Gives up the right to read. If requests are still waiting, one of them continues to
-# read: it receives `_Lead` and `t.reading` stays set. An entry in `t.pending` has no
-# result yet, so `_Lead` always precedes the result in its channel. `own` is the channel
-# of the request that is giving up the right.
-function _release_reading!(t::_StreamTransport, own::Union{Nothing,Channel{Any}} = nothing)
-    lock(t.lock) do
-        for p in values(t.pending)
-            p.ch === own && continue
-            put!(p.ch, _Lead())
-            return nothing
-        end
-        t.reading = false
-    end
-    return nothing
-end
-
-# Runs periodically while the transport is open. If no request is reading, it reads for
-# `_IDLE_CHECK_WINDOW`: this notices a connection that the peer closed while idle and
-# takes in frames that arrive outside of requests (notifications, late responses). No task
-# waits on the socket permanently: on Windows, a second task that every response wakes
-# delays the requesting task by tens of milliseconds when Julia runs more threads than
-# there are cores available to it.
-function _idle_check(t::_StreamTransport)
-    _take_reading!(t) || return nothing
-    wake = Timer(_ -> _wake_readers!(t), _IDLE_CHECK_WINDOW; interval = _WAKE_INTERVAL)
-    try
-        _wait_readable(t.sock) && _drain!(t)
     catch e
         if !(e isa Union{EOFError,ProtocolError,Base.IOError}) && isopen(t)
             @error "BeckhoffADS: unexpected error while reading" exception = (e, catch_backtrace())
         end
         _shutdown!(t, _read_failure(e))
-    finally
-        close(wake)
-        _release_reading!(t)
     end
     return nothing
 end
 
-# Blocks until the socket has data that can be taken without blocking (`true`) or until
-# the task is woken by `_wake_readers!` (`false`). Consumes nothing, so being woken leaves
-# the byte stream intact. `EOFError` once the connection is closed.
-function _wait_readable(sock::TCPSocket)
-    try
-        eof(sock) && throw(EOFError())
-    catch e
-        e isa _Wake || rethrow()
-        return false
-    end
-    return true
-end
-
-# Wakes all tasks waiting in `_wait_readable`. `sock.cond` is the condition on which
-# `Base` parks tasks that wait for stream data; it is not public API (checked against
-# Julia 1.10 and 1.13). `close(sock)` waits on the same condition, hence no wake-up once
-# the transport is closed.
-function _wake_readers!(t::_StreamTransport)
-    isopen(t) || return nothing
-    c = t.sock.cond
-    lock(c)
-    try
-        notify(c, _Wake(); all = true, error = true)
-    finally
-        unlock(c)
-    end
-    return nothing
-end
-
-# Takes the bytes the socket has buffered and dispatches every complete frame. The caller
-# holds the right to read.
+# Takes the bytes the socket has buffered and dispatches every complete frame. Called by
+# the reader task only.
 function _drain!(t::_StreamTransport)
     bytesavailable(t.sock) > 0 || return nothing
     _take_input!(t, readavailable(t.sock))
@@ -579,13 +486,10 @@ function _shutdown!(t::_StreamTransport, reason::AbstractString)
         empty!(t.pending)
         w
     end
-    timer = t.idlecheck
-    timer === nothing || close(timer)
     try
         close(t.sock)
     catch e
-        # `_Wake`: a wake-up that was already under way, see `_wake_readers!`.
-        e isa Union{Base.IOError,_Wake} || rethrow()
+        e isa Base.IOError || rethrow()
     end
     _release_wire!(t)
     for p in waiting

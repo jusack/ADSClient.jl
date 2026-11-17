@@ -314,11 +314,13 @@ end
 """
     send_raw!(server, bytes)
 
-Sends `bytes` unchanged to all connected clients (in Secure ADS mode as TLS data).
+Sends `bytes` unchanged to all connected clients (in Secure ADS mode as TLS data, and
+only to connections whose TLS setup has finished).
 """
 function send_raw!(s::Server, bytes::AbstractVector{UInt8})
     socks = @lock s.lock copy(s.clients)
     for c in socks
+        s.psk === nothing || c isa _TLSConn || continue
         try
             _wire_write(c, Vector{UInt8}(bytes))
         catch
