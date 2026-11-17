@@ -20,7 +20,11 @@ jobs:
       matrix:
         version: ['1.10', '1']
         os: [ubuntu-latest, windows-latest]
-        threads: ['1', '4']
+        # Default threads only, no more than the runner has CPU cores (2 on the hosted
+        # runners for private repositories): with more threads than cores, waking a task
+        # on another thread takes one or two scheduler ticks (15.6 ms) on Windows, and the
+        # tests with short timeouts against the in-process mock server fail.
+        threads: ['1', '2,0']
     env:
       JULIA_NUM_THREADS: ${{ matrix.threads }}
     steps:
@@ -29,5 +33,6 @@ jobs:
         with:
           version: ${{ matrix.version }}
       - uses: julia-actions/cache@v2
+      - run: julia --startup-file=no -e 'println("CPU threads: ", Sys.CPU_THREADS, ", Julia threads: ", Threads.nthreads(:default), " + ", Threads.nthreads(:interactive), " interactive")'
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
