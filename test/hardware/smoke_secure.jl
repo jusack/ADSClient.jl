@@ -1,4 +1,4 @@
-# Step 4: smoke test of BeckhoffADS over Secure ADS (TLS with pre-shared key).
+# Step 3: smoke test of BeckhoffADS over Secure ADS (TLS with pre-shared key).
 #
 #   julia --project=. test/hardware/smoke_secure.jl        (from the repository root)
 #
