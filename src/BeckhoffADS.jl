@@ -18,7 +18,7 @@ export ADSSTATE_INVALID, ADSSTATE_IDLE, ADSSTATE_RESET, ADSSTATE_INIT, ADSSTATE_
        ADSSTATE_SUSPEND, ADSSTATE_RESUME, ADSSTATE_CONFIG, ADSSTATE_RECONFIG,
        ADSSTATE_STOPPING, ADSSTATE_INCOMPATIBLE, ADSSTATE_EXCEPTION
 export ADSConnection, state, deviceinfo, setstate!, reconnect!, isconnected, PSK
-export ADSSymbol, symbol, symbolinfo, SymbolGroup
+export ADSSymbol, symbol, symbolinfo, SymbolGroup, datatypeinfo
 
 @static if VERSION >= v"1.11"
     eval(Meta.parse("public DeviceInfo, ProtocolError, check, error_name, error_description, " *
@@ -26,8 +26,9 @@ export ADSSymbol, symbol, symbolinfo, SymbolGroup
                     "datetime_to_filetime, readwrite, timeout, timeout!, TCPTransport, " *
                     "AbstractTransport, request, local_address, set_notification_sink!, " *
                     "PLCPrimitive, PLCTimeType, PLCFixed, PLCType, PLCPrim, PLCString, PLCTime, " *
-                    "PLCArray, PLCRaw, plc_sizeof, decode, encode, juliatype, plctype, " *
-                    "parse_plctype, SymbolInfo, parse_symbol_entry, sum_read, sum_write, " *
+                    "PLCArray, PLCStruct, PLCRaw, plc_sizeof, decode, encode, juliatype, plctype, " *
+                    "parse_plctype, SymbolInfo, parse_symbol_entry, DataTypeInfo, parse_datatype_entry, " *
+                    "sum_read, sum_write, " *
                     "sum_readwrite, SumResult, ADSBulkError, SUM_MAX_ENTRIES, SUM_MAX_BYTES, reconnects, " *
                     "TLSTransport, SECURE_ADS_TCP_PORT, SECURE_ADS_PSK_CIPHERS, SECURE_ADS_RECONNECT_DELAY"))
 end
@@ -38,12 +39,14 @@ include("errors.jl")
 include("protocol.jl")
 include("codec.jl")
 include("symbolinfo.jl")
+include("datatypeinfo.jl")
 include("transport.jl")
 include("openssl.jl")
 include("secureads.jl")
 include("connection.jl")
 include("io.jl")
 include("symbols.jl")
+include("datatypes.jl")
 include("bulk.jl")
 
 end # module

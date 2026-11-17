@@ -197,6 +197,18 @@ function _resolve!(plc::ADSConnection, names::Vector{String}; handles::Bool = tr
     infos, hnds = length(fnames) == 1 ?
         (r = _fetch_one(plc, fnames[1], finfo[1], fhnd[1]; conngen = gen); (Any[r[1]], Any[r[2]])) :
         _fetch_many(plc, fnames, finfo, fhnd; conngen = gen)
+    # Type descriptions of the newly fetched infos (may query data type information).
+    ptypes = Vector{Union{Nothing,PLCType,ArgumentError}}(nothing, length(fnames))
+    try
+        for j in eachindex(fnames)
+            info = infos[j]
+            info isa SymbolInfo && !(hnds[j] isa ADSError) &&
+                (ptypes[j] = _symbol_ptype(plc, info, gen))
+        end
+    catch
+        _release_handles(plc, UInt32[h for h in hnds if h isa UInt32]; conngen = gen)
+        rethrow()
+    end
     surplus = UInt32[]
     results = Vector{Union{_SymEntry,ADSError}}(undef, length(fnames))
     lock(plc.lock) do
@@ -211,15 +223,17 @@ function _resolve!(plc::ADSConnection, names::Vector{String}; handles::Bool = tr
                 continue
             end
             cur = get(plc.symcache, key, nothing)
+            pt = ptypes[j]
             if info === nothing             # info was already in the cache
-                info = cur !== nothing ? cur.info : snap[findfirst(==(key), keys)].info
+                src = cur !== nothing ? cur : snap[findfirst(==(key), keys)]
+                info, pt = src.info, src.ptype
             end
             if cur !== nothing && (cur.hashandle || !handles)
                 # Another task was faster: its entry wins.
                 h isa UInt32 && push!(surplus, h)
                 results[j] = cur
             else
-                e = _SymEntry(info, h isa UInt32 ? h : nothing, gen)
+                e = _SymEntry(info, pt, h isa UInt32 ? h : nothing, gen)
                 plc.symcache[key] = e
                 results[j] = e
             end
@@ -241,9 +255,10 @@ end
 
 # After an error with code `code`, discards entry `e` unless another task has already
 # replaced it. On 0x711 (new PLC program) additionally discards all entries without a
-# handle (their info may be stale) and increments `symgen`; entries with a handle remain
-# until they report a stale error themselves. Clearing the whole cache would lose handles
-# that another task has already validly obtained after the program change.
+# handle (their info may be stale), empties the data type cache and increments `symgen`;
+# entries with a handle remain until they report a stale error themselves. Clearing the
+# whole cache would lose handles that another task has already validly obtained after the
+# program change.
 # The discarded handle is not released (it is considered invalid; releasing it could hit
 # a newly assigned identical number after a program change).
 # Unverified on hardware: whether TwinCAT cleans up old handles itself after 0x711.
@@ -254,6 +269,7 @@ function _invalidate!(plc::ADSConnection, key::String, e::_SymEntry, code::Integ
         delete!(plc.symcache, key)
         if code == 0x0711
             filter!(kv -> last(kv).hashandle, plc.symcache)
+            empty!(plc.dtcache)
             plc.symgen += 1
         end
         return nothing
@@ -349,10 +365,17 @@ Reads the PLC variable `name` via its handle (`ADSIGRP_SYM_VALBYHND`). The handl
 symbol information are fetched on first access and cached.
 
 Without `T` the type from the symbol information determines the result (deliberately
-type-unstable, see [`parse_plctype`](@ref); unknown types yield `Vector{UInt8}`).
+type-unstable, see [`parse_plctype`](@ref)). Types the codec does not know (STRUCT,
+function block, alias, ENUM, arrays of these) are described by the PLC's data type
+information (see [`datatypeinfo`](@ref)): a struct is read as a `NamedTuple` with the
+member names as keys (nested structs as nested `NamedTuple`s), an enum as the integer
+value of its base type, an alias as its base type. A type for which the PLC has no data
+type information, and a pointer or reference, is read as `Vector{UInt8}`. A struct with an
+unsupported member (pointer, reference, BIT, a type without data type information) is an
+`ArgumentError` naming the member; it can still be read as `Vector{UInt8}`.
 With `T` the call is type-stable: `T` must match the PLC type (`Int16` for INT, `String`
 for STRING(n)/WSTRING(n), `Vector{Int16}` for `ARRAY [..] OF INT`, `Matrix{Float32}` for
-a 2D array of REAL, …). A [`PLCFixed`](@ref) type of the same size is always allowed
+a 2D array of REAL, `juliatype(pt)` for a struct with type description `pt`, …). A [`PLCFixed`](@ref) type of the same size is always allowed
 (bytes are reinterpreted), `Vector{UInt8}` always returns the raw bytes. Otherwise
 `ArgumentError`.
 
@@ -373,8 +396,10 @@ end
 Writes `x` to the PLC variable `name` via its handle. `x` is converted to the PLC type
 from the symbol information: numbers via `convert` (out of range or float → integer not
 exact: `InexactError`), strings with length and character checks, arrays with size checks
-(`ArgumentError`). For unknown PLC types, raw bytes or a [`PLCFixed`](@ref) value of
-matching size are allowed.
+(`ArgumentError`). A struct is written as a whole from a `NamedTuple` with exactly its
+member names (see [`PLCStruct`](@ref)); a missing or surplus field is an `ArgumentError`
+naming it, and padding bytes are written as zero. For PLC types without a type
+description, raw bytes or a [`PLCFixed`](@ref) value of matching size are allowed.
 """
 function Base.write(plc::ADSConnection, name::AbstractString, x)
     _with_symbol(plc, name) do e
