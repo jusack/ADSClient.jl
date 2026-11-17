@@ -164,10 +164,11 @@ const ADS_UDP_PORT = 48899
 const SECURE_ADS_TCP_PORT = 8016
 
 """
-OpenSSL cipher list used for Secure ADS with a pre-shared key: the four pure-PSK AES-CBC
-suites of TLS 1.2 that TwinCAT is reported to accept (no GCM, no DHE-PSK or ECDHE-PSK).
+OpenSSL cipher list used for Secure ADS with a pre-shared key: the two pure-PSK AES-CBC
+suites of TLS 1.2 with SHA-2 that TwinCAT 3.1.4026 negotiates. It rejects the SHA-1
+variants.
 """
-const SECURE_ADS_PSK_CIPHERS = "PSK-AES256-CBC-SHA384:PSK-AES128-CBC-SHA256:PSK-AES256-CBC-SHA:PSK-AES128-CBC-SHA"
+const SECURE_ADS_PSK_CIPHERS = "PSK-AES256-CBC-SHA384:PSK-AES128-CBC-SHA256"
 
 """
 Default `reconnect_delay` of an `ADSConnection` with Secure ADS (PSK): TwinCAT is reported

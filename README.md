@@ -70,10 +70,9 @@ plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
 
 With `psk`, the TCP port defaults to 8016; everything else (access, bulk reads,
 reconnect) works as without TLS. `PSK(identity, key::Vector{UInt8})` takes a raw key.
-`show` never prints the key or the password; keep them out of source code. Options for
-the TLS side (`tls_hostname`, `tls_ciphers`, `tls_security_level`, `tls_minimal_hello`)
-are described in the docstring of `BeckhoffADS.TLSTransport`. TLS is provided by
-OpenSSL through OpenSSL_jll.
+`show` never prints the key or the password; keep them out of source code.
+`tls_hostname` sets the name sent to the controller (default: the computer name). TLS is
+provided by OpenSSL through OpenSSL_jll.
 
 Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
 symbol name, sum read, reconnect); writing over Secure ADS is **unverified on

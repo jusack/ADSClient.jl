@@ -207,9 +207,7 @@ end
 """
     TLSTransport(host, tcp_port = SECURE_ADS_TCP_PORT; psk::PSK, local_netid = nothing,
                  local_port = rand(30000:32767), connect_timeout = 5,
-                 max_frame_size = MAX_FRAME_SIZE, debug = false, tls_hostname = nothing,
-                 tls_ciphers = SECURE_ADS_PSK_CIPHERS, tls_security_level = nothing,
-                 tls_minimal_hello = false)
+                 max_frame_size = MAX_FRAME_SIZE, debug = false, tls_hostname = nothing)
 
 Secure ADS connection with a pre-shared key: TLS 1.2 to `host:tcp_port`, then one
 [`TlsConnectInfo`](@ref BeckhoffADS.TlsConnectInfo) exchange, then AMS packets without
@@ -224,17 +222,9 @@ for [`TCPTransport`](@ref).
 - `tls_hostname`: name sent in `TlsConnectInfo` (at most 32 bytes of Windows-1252);
   default: the computer name, reduced to letters, digits, `-`, `_` and `.` and to 31
   characters.
-- `tls_ciphers`: OpenSSL cipher list (TLS 1.2 names); default the four pure-PSK
-  AES-CBC suites. TwinCAT 3.1.4026 negotiates PSK-AES256-CBC-SHA384 or
-  PSK-AES128-CBC-SHA256 and rejects the two SHA-1 suites.
-- `tls_security_level`: OpenSSL security level (0–5) for this connection only;
-  `nothing` keeps OpenSSL's default (2). Levels 0–2 allow the pure-PSK suites; level 3
-  and above forbid them (no forward secrecy), and the handshake then fails with
-  "no ciphers available".
-- `tls_minimal_hello = true`: leaves the extended-master-secret, encrypt-then-MAC and
-  session-ticket extensions out of the ClientHello. One of the two reference
-  implementations reports that TwinCAT rejects ClientHellos with such extensions;
-  TwinCAT 3.1.4026 accepts them and negotiates extended master secret.
+
+The client offers the cipher suites in `SECURE_ADS_PSK_CIPHERS` with OpenSSL's
+default ClientHello extensions; TwinCAT 3.1.4026 accepts both.
 
 Renegotiation is refused. Errors while connecting are `ADSError`s that state the cause:
 a failed TLS handshake (with OpenSSL's error text; usually a wrong identity or key),
@@ -274,9 +264,6 @@ function TLSTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = SE
                       max_frame_size::Integer = MAX_FRAME_SIZE,
                       debug::Bool = false,
                       tls_hostname::Union{Nothing,AbstractString} = nothing,
-                      tls_ciphers::AbstractString = SECURE_ADS_PSK_CIPHERS,
-                      tls_security_level::Union{Nothing,Integer} = nothing,
-                      tls_minimal_hello::Bool = false,
                       _cancel::Union{Nothing,_ConnectCancel} = nothing)
     0 < tcp_port <= 65535 || throw(ArgumentError("TCP port outside 1–65535: $tcp_port"))
     AMS_HEADER_SIZE <= max_frame_size <= MAX_FRAME_SIZE ||
@@ -288,10 +275,7 @@ function TLSTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = SE
     encode_tls_connect_info(TlsConnectInfo(0x0000, 0x01, 0x00, netid"0.0.0.0.0.0", hostname))
     hoststr = string(host)
     where = "connect $(hoststr):$(tcp_port) (Secure ADS)"
-    options = _SSL_OP_NO_RENEGOTIATION
-    tls_minimal_hello && (options |= _SSL_OP_NO_EXTENDED_MASTER_SECRET |
-                                     _SSL_OP_NO_ENCRYPT_THEN_MAC | _SSL_OP_NO_TICKET)
-    ctx = _ssl_ctx(:client; ciphers = tls_ciphers, security_level = tls_security_level, options)
+    ctx = _ssl_ctx(:client; ciphers = SECURE_ADS_PSK_CIPHERS, options = _SSL_OP_NO_RENEGOTIATION)
     pskref = _PSKRef(psk)
     session = try
         _ssl_ctx_use_psk_client!(ctx)

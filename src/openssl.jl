@@ -24,9 +24,6 @@ const _SSL_CTRL_SET_MIN_PROTO_VERSION = Cint(123)
 const _SSL_CTRL_SET_MAX_PROTO_VERSION = Cint(124)
 const _TLS1_2_VERSION = Clong(0x0303)
 
-const _SSL_OP_NO_EXTENDED_MASTER_SECRET = UInt64(1) << 0
-const _SSL_OP_NO_TICKET = UInt64(1) << 14
-const _SSL_OP_NO_ENCRYPT_THEN_MAC = UInt64(1) << 19
 const _SSL_OP_NO_RENEGOTIATION = UInt64(1) << 30
 
 # Limits of OpenSSL 3 (PSK_MAX_IDENTITY_LEN, PSK_MAX_PSK_LEN).
@@ -98,8 +95,7 @@ end
 
 # New SSL_CTX for TLS 1.2 only (minimum and maximum version), with the given OpenSSL cipher
 # list. `mode` is `:client` or `:server`. The caller frees it with `_ssl_ctx_free`.
-function _ssl_ctx(mode::Symbol; ciphers::AbstractString, security_level = nothing,
-                  options::UInt64 = UInt64(0))
+function _ssl_ctx(mode::Symbol; ciphers::AbstractString, options::UInt64 = UInt64(0))
     method = if mode === :client
         ccall((:TLS_client_method, libssl), Ptr{Cvoid}, ())
     elseif mode === :server
@@ -122,12 +118,6 @@ function _ssl_ctx(mode::Symbol; ciphers::AbstractString, security_level = nothin
                   ctx, ciphers)
         r == 1 || throw(ArgumentError("OpenSSL accepts none of the cipher suites in " *
                                       "$(repr(ciphers)): " * _ssl_error_queue()))
-        if security_level !== nothing
-            0 <= security_level <= 5 || throw(ArgumentError(
-                "OpenSSL security level must be between 0 and 5: $security_level"))
-            ccall((:SSL_CTX_set_security_level, libssl), Cvoid, (Ptr{Cvoid}, Cint),
-                  ctx, security_level)
-        end
         options == 0 || ccall((:SSL_CTX_set_options, libssl), UInt64, (Ptr{Cvoid}, UInt64),
                               ctx, options)
     catch

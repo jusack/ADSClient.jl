@@ -184,13 +184,15 @@ end
         @test read(plc, "MAIN.n") === Int32(-7)
         close(plc)
 
-        # Each listed cipher suite works on its own
+        # Each offered cipher suite works on its own
         for c in split(BeckhoffADS.SECURE_ADS_PSK_CIPHERS, ':')
-            plc = MockSetup.connect_tls(server; tls_ciphers = c)
+            server.tls_ciphers = c
+            plc = MockSetup.connect_tls(server)
             @test plc.transport.cipher == c
             @test state(plc).ads == ADSSTATE_STOP
             close(plc)
         end
+        server.tls_ciphers = BeckhoffADS.SECURE_ADS_PSK_CIPHERS
 
         # Without `tcp_port`, Secure ADS uses port 8016
         @test SECURE_ADS_TCP_PORT == 8016
@@ -198,38 +200,12 @@ end
                                                    psk = MockSetup.TEST_PSK, connect_timeout = 2))
         @test e isa ADSError && occursin("127.0.0.1:8016", e.context)
 
-        # TLS options only together with `psk`
-        @test_throws "require `psk`" MockSetup.connect(server; tls_hostname = "x")
-        @test_throws "require `psk`" MockSetup.connect(server; tls_minimal_hello = true)
-        @test_throws "require `psk`" MockSetup.connect(server; tls_security_level = 1)
-        # Invalid options fail before connecting
+        # `tls_hostname` only together with `psk`
+        @test_throws "requires `psk`" MockSetup.connect(server; tls_hostname = "x")
+        # An invalid host name fails before connecting
         n = server.accept_count
         @test_throws "longer than 32 bytes" MockSetup.connect_tls(server; tls_hostname = repeat("h", 33))
-        @test_throws "OpenSSL accepts none of the cipher suites" MockSetup.connect_tls(server; tls_ciphers = "NO-SUCH-CIPHER")
-        @test_throws "security level must be between 0 and 5" MockSetup.connect_tls(server; tls_security_level = 9)
         @test server.accept_count == n
-    finally
-        close(server)
-    end
-end
-
-@testitem "Secure ADS: ClientHello extensions, security level" tags = [:integration] setup = [MockSetup] begin
-    MockServer = MockSetup.MockServer
-    server = MockServer.start(; psk = MockSetup.TEST_PSK)
-    try
-        plc = MockSetup.connect_tls(server)
-        close(plc)
-        plc = MockSetup.connect_tls(server; tls_minimal_hello = true, tls_security_level = 0)
-        @test state(plc).ads == ADSSTATE_RUN
-        close(plc)
-        full, minimal = server.tls_hellos
-        # 22 encrypt_then_mac, 23 extended_master_secret, 35 session_ticket
-        @test 22 in full && 23 in full && 35 in full
-        @test !any(in(minimal), (22, 23, 35))
-        @test 13 in minimal        # signature_algorithms: always sent by OpenSSL for TLS 1.2
-        @info "ClientHello extension types" full minimal
-        # Security level 3 forbids suites without forward secrecy, i.e. all pure-PSK suites
-        @test_throws "no ciphers available" MockSetup.connect_tls(server; tls_security_level = 3)
     finally
         close(server)
     end
@@ -365,7 +341,7 @@ end
         @test server.tls_identities[end] == "OtherIdentity"
         # No cipher suite in common
         server.tls_ciphers = "PSK-AES128-CBC-SHA"
-        @test_throws "TLS handshake failed" tls(tls_ciphers = "PSK-AES256-CBC-SHA384")
+        @test_throws "TLS handshake failed" tls()
         server.tls_ciphers = BeckhoffADS.SECURE_ADS_PSK_CIPHERS
 
         # TlsConnectInfo error codes

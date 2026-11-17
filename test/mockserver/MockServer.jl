@@ -33,7 +33,6 @@ using BeckhoffADS: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tc
                    _tls_handshake!, _tls_read_exact!, _tls_send, _SSL_OP_NO_RENEGOTIATION
 
 const libssl = BeckhoffADS.libssl
-const libcrypto = BeckhoffADS.libcrypto
 
 # ADS return codes (numbers from src/errors.jl)
 const ERR_TARGETPORTNOTFOUND = 0x0006
@@ -100,9 +99,8 @@ Secure ADS mode (`start(; psk)`), fields:
 Counters and capture: `request_count`, `accept_count`, `frames` (the last
 `max_frames` received raw frames, including the AMS/TCP header; in Secure ADS mode the
 header is not on the wire and is added for the record). Secure ADS mode:
-`tls_requests` (raw `TlsConnectInfo` requests), `tls_hellos` (extension types of each
-ClientHello), `tls_identities` (PSK identity of each handshake), `tls_failures` (text of
-failed handshakes).
+`tls_requests` (raw `TlsConnectInfo` requests), `tls_identities` (PSK identity of each
+handshake), `tls_failures` (text of failed handshakes).
 """
 mutable struct Server
     netid::AmsNetId
@@ -152,7 +150,6 @@ mutable struct Server
     frames::Vector{Vector{UInt8}}
     max_frames::Int
     tls_requests::Vector{Vector{UInt8}}
-    tls_hellos::Vector{Vector{Int}}
     tls_identities::Vector{String}
     tls_failures::Vector{String}
 end
@@ -183,7 +180,7 @@ function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
                0.0, false, 0, 0.001, 500, nothing, UInt8[], false, :none, 0, nothing, nothing,
                psk, 0x00, TLSFLAG_RESPONSE | TLSFLAG_AMS_ALLOWED, nothing, false,
                BeckhoffADS.SECURE_ADS_PSK_CIPHERS,
-               0, 0, Vector{UInt8}[], 100, Vector{UInt8}[], Vector{Int}[], String[], String[])
+               0, 0, Vector{UInt8}[], 100, Vector{UInt8}[], String[], String[])
     s.accept_task = Threads.@spawn _accept_loop(s, listener)
     return s
 end
@@ -491,7 +488,6 @@ end
 mutable struct _ServerTLS
     const psk::PSK
     identity::String
-    hello::Vector{Int}
 end
 
 # Server PSK callback: the key for the identity the client presents (compared
@@ -509,36 +505,16 @@ function _psk_server_callback(ssl::Ptr{Cvoid}, identity::Ptr{UInt8}, key::Ptr{UI
     return Cuint(length(k))
 end
 
-# ClientHello callback: records the extension types the client offers.
-function _client_hello_callback(ssl::Ptr{Cvoid}, ::Ptr{Cint}, ::Ptr{Cvoid})
-    p = ccall((:SSL_get_ex_data, libssl), Ptr{Cvoid}, (Ptr{Cvoid}, Cint), ssl, 0)
-    p == C_NULL && return Cint(1)
-    st = unsafe_pointer_to_objref(p)::_ServerTLS
-    out = Ref{Ptr{Cint}}(C_NULL)
-    n = Ref{Csize_t}(0)
-    r = ccall((:SSL_client_hello_get1_extensions_present, libssl), Cint,
-              (Ptr{Cvoid}, Ptr{Ptr{Cint}}, Ptr{Csize_t}), ssl, out, n)
-    if r == 1 && out[] != C_NULL
-        st.hello = Int[unsafe_load(out[], i) for i in 1:n[]]
-        ccall((:CRYPTO_free, libcrypto), Cvoid, (Ptr{Cvoid}, Cstring, Cint),
-              out[], "MockServer", 0)
-    end
-    return Cint(1)    # SSL_CLIENT_HELLO_SUCCESS
-end
-
 # TLS handshake and TlsConnectInfo exchange on a new connection; `nothing` if the server
 # ends the connection here.
 function _tls_accept(s::Server, sock::TCPSocket)
     ciphers = @lock s.lock s.tls_ciphers
     ctx = _ssl_ctx(:server; ciphers, options = _SSL_OP_NO_RENEGOTIATION)
-    st = _ServerTLS(s.psk, "", Int[])
+    st = _ServerTLS(s.psk, "")
     local session::_TLSSession
     try
         ccall((:SSL_CTX_set_psk_server_callback, libssl), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), ctx,
               @cfunction(_psk_server_callback, Cuint, (Ptr{Cvoid}, Ptr{UInt8}, Ptr{UInt8}, Cuint)))
-        ccall((:SSL_CTX_set_client_hello_cb, libssl), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
-              ctx, @cfunction(_client_hello_callback, Cint, (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cvoid})),
-              C_NULL)
         session = _TLSSession(ctx, :server, st)
     finally
         _ssl_ctx_free(ctx)
@@ -551,7 +527,7 @@ function _tls_accept(s::Server, sock::TCPSocket)
             e isa _TLSFailure && @lock s.lock push!(s.tls_failures, e.msg)
             rethrow()
         finally
-            @lock s.lock (push!(s.tls_hellos, st.hello); push!(s.tls_identities, st.identity))
+            @lock s.lock push!(s.tls_identities, st.identity)
         end
         err, flags, override, closeearly = @lock s.lock (s.tls_error, s.tls_flags,
                                                          s.tls_response,

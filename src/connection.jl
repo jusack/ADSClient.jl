@@ -5,8 +5,7 @@
                   string_encoding = :windows1252, local_netid = nothing,
                   local_port = rand(30000:32767), connect_timeout = Second(5), debug = false,
                   reconnect = true, reconnect_delay, reconnect_after_timeouts = 3,
-                  psk = nothing, tls_hostname = nothing, tls_ciphers = nothing,
-                  tls_security_level = nothing, tls_minimal_hello = false)
+                  psk = nothing, tls_hostname = nothing)
     ADSConnection(transport::AbstractTransport, target::AmsAddr; timeout = Second(5),
                   string_encoding = :windows1252, transport_factory = nothing,
                   reconnect = transport_factory !== nothing, reconnect_delay = Second(1),
@@ -26,9 +25,8 @@ fails, the constructor throws (see [`isdisconnected`](@ref)).
 # Secure ADS
 
 With `psk = PSK(identity, password)` (see [`PSK`](@ref)) the connection uses Secure ADS
-with a pre-shared key over [`TLSTransport`](@ref) instead of plain AMS/TCP; `tls_hostname`,
-`tls_ciphers` (`nothing`: `SECURE_ADS_PSK_CIPHERS`), `tls_security_level` and
-`tls_minimal_hello` are passed to it and are only allowed together with `psk`.
+with a pre-shared key over [`TLSTransport`](@ref) instead of plain AMS/TCP; `tls_hostname`
+is passed to it and is only allowed together with `psk`.
 Reconnecting works the same way. TwinCAT is reported to reject PSK connections that
 arrive in quick succession, so `reconnect_delay` defaults to 5 s with `psk`
 (`SECURE_ADS_RECONNECT_DELAY`) instead of 1 s.
@@ -160,16 +158,10 @@ function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Po
                        reconnect_delay::Union{Nothing,Real,Dates.FixedPeriod} = nothing,
                        reconnect_after_timeouts::Union{Nothing,Integer} = 3,
                        psk::Union{Nothing,PSK} = nothing,
-                       tls_hostname::Union{Nothing,AbstractString} = nothing,
-                       tls_ciphers::Union{Nothing,AbstractString} = nothing,
-                       tls_security_level::Union{Nothing,Integer} = nothing,
-                       tls_minimal_hello::Bool = false)
+                       tls_hostname::Union{Nothing,AbstractString} = nothing)
     target = AmsAddr(netid isa AmsNetId ? netid : AmsNetId(netid), port)
-    if psk === nothing && (tls_hostname !== nothing || tls_ciphers !== nothing ||
-                           tls_security_level !== nothing || tls_minimal_hello)
-        throw(ArgumentError("tls_hostname, tls_ciphers, tls_security_level and " *
-                            "tls_minimal_hello require `psk` (Secure ADS)"))
-    end
+    psk === nothing && tls_hostname !== nothing &&
+        throw(ArgumentError("tls_hostname requires `psk` (Secure ADS)"))
     port_tcp = tcp_port !== nothing ? tcp_port : psk === nothing ? ADS_TCP_PORT : SECURE_ADS_TCP_PORT
     secs = _seconds(timeout)        # check before connecting
     _check_encoding(string_encoding)
@@ -180,15 +172,13 @@ function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Po
     # first connect. Accessing `nid` is safe because at most one connection attempt runs
     # at a time.
     nid = Ref{Union{Nothing,AmsNetId,AbstractString}}(local_netid)
-    ciphers = tls_ciphers === nothing ? SECURE_ADS_PSK_CIPHERS : tls_ciphers
     factory = function (cancel)
         t = if psk === nothing
             TCPTransport(host, port_tcp; local_netid = nid[], local_port, connect_timeout,
                          debug, _cancel = cancel)
         else
             TLSTransport(host, port_tcp; psk, local_netid = nid[], local_port, connect_timeout,
-                         debug, tls_hostname, tls_ciphers = ciphers, tls_security_level,
-                         tls_minimal_hello, _cancel = cancel)
+                         debug, tls_hostname, _cancel = cancel)
         end
         nid[] = local_address(t).netid
         return t
