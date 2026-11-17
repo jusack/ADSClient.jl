@@ -73,6 +73,9 @@ Paste the output of `parse_capture.jl` (at least the last two sections; or attac
 
 Symbols used (`BECKHOFF_ADS_SYMBOLS`) and their PLC data types:
 
+Notification symbol (`BECKHOFF_ADS_NOTIFY_SYMBOL`), its PLC data type, how often its value
+changes, mode and cycle time; are the clocks of the PLC and this machine synchronized?
+
 Paste the output of `smoke_secure.jl`:
 
 ```
