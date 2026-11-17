@@ -4,8 +4,9 @@ Native Julia implementation of the ADS protocol (Automation Device Specification
 for communicating with remote TwinCAT 3 controllers. No binary dependencies;
 runs wherever Julia runs.
 
-> **Status:** under development. So far only tested against a mock server,
-> **unverified on hardware**.
+> **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
+> name and sum reads have been tested against TwinCAT 3.1.4026; everything else has only
+> been tested against a mock server and is **unverified on hardware**.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
@@ -57,18 +58,50 @@ allow TCP port 48898.
 Status: the example runs against the test suite's mock server; against a real controller
 it is **unverified on hardware**.
 
+## Secure ADS (pre-shared key)
+
+Controllers that only accept Secure ADS (TLS 1.2 on TCP port 8016) can be reached with a
+pre-shared key (PSK) configured in the controller's TLS settings:
+
+```julia
+psk = PSK(ENV["PSK_IDENTITY"], ENV["PSK_PASSWORD"])   # key = SHA-256(uppercase(identity) * password)
+plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
+```
+
+With `psk`, the TCP port defaults to 8016; everything else (access, bulk reads,
+reconnect) works as without TLS. `PSK(identity, key::Vector{UInt8})` takes a raw key.
+`show` never prints the key or the password; keep them out of source code.
+`tls_hostname` sets the name sent to the controller (default: the computer name). TLS is
+provided by OpenSSL through OpenSSL_jll.
+
+With a pre-shared key the controller needs no route for this computer, and the local
+AMS NetId (`local_netid`) can be any NetId. It must differ from the NetId of a TwinCAT
+installation (e.g. XAE) on the same computer: the default, the local IP address plus
+`.1.1`, is usually that NetId too. If both use the same NetId, TwinCAT on this computer
+can no longer connect to the controller until the controller's TwinCAT runtime is
+restarted. Example: `ADSConnection(...; psk, local_netid = "192.168.0.20.1.2")`.
+
+Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
+symbol name, sum read, reconnect); writing over Secure ADS is **unverified on
+hardware**. That controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and
+rejects the SHA-1 suites. Beckhoff does not document the exchange after the TLS handshake; it
+follows two open-source implementations (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). TwinCAT is reported to reject PSK
+connections that arrive in quick succession, so with `psk` the default
+`reconnect_delay` is 5 s instead of 1 s. Certificate-based Secure ADS (self-signed or own CA) is not implemented.
+
 ## Status and open items
 
-Implemented: protocol, TCP transport, connection with automatic reconnect,
-primitive types, STRING/WSTRING, time types, arrays, access by symbol name,
-sum commands, `SymbolGroup`.
+Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
+automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, access by
+symbol name, sum commands, `SymbolGroup`.
 
 Still open:
 
 - Reference tests against Beckhoff's C library (client and mock server share
   the same protocol code and author).
-- Acceptance testing on hardware against a TwinCAT 3 controller. The affected places
-  are marked "unverified on hardware" in the code.
+- Acceptance testing on hardware against a TwinCAT 3 controller beyond the Secure ADS
+  reads listed above. The affected places are marked "unverified on hardware" in the
+  code.
 - Symbol and data type upload, structs, UDP routes, notifications.
 
 ## Tests

@@ -198,6 +198,24 @@ function decode_tcp_header(bytes::_Bytes; max_frame_size::Integer = MAX_FRAME_SI
 end
 
 """
+    decode_ams_length(bytes; max_frame_size = MAX_FRAME_SIZE) -> Int
+
+Total length (AMS header plus payload) of the AMS packet that starts at the beginning of
+`bytes`, taken from the payload length field of its AMS header. `bytes` must contain at
+least the 32-byte AMS header. Used where packets travel without the AMS/TCP header
+(Secure ADS). `ProtocolError` if the total length exceeds `max_frame_size`.
+"""
+function decode_ams_length(bytes::_Bytes; max_frame_size::Integer = MAX_FRAME_SIZE)
+    r = _Reader(bytes, "AMS header")
+    _need(r, AMS_HEADER_SIZE, "AMS header")
+    _skip(r, 20, "addresses, command and state flags")
+    total = AMS_HEADER_SIZE + Int(_read(r, UInt32, "length"))
+    total <= max_frame_size ||
+        throw(ProtocolError("AMS header: packet length $total above the limit $max_frame_size"))
+    return total
+end
+
+"""
     decode_ams_header(bytes; check_length = true) -> AmsHeader
 
 Reads the 32-byte AMS header at the start of `bytes`. With `check_length = true`,

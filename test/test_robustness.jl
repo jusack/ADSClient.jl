@@ -368,3 +368,58 @@ end
         close(server)
     end
 end
+
+@testitem "Robustness: timeouts, notifications and reconnects while data flows" tags = [:robustness] setup = [MockSetup] begin
+    # Many requests time out while responses and notifications keep arriving, and the
+    # connection is replaced repeatedly. Requests and timers must never interrupt the task
+    # that waits for socket data; doing so can hang the whole process.
+    using BeckhoffADS: request, local_address, set_notification_sink!, encode_frame,
+                       encode_notification_stream, AMS_REQUEST, reconnects
+    MockServer = MockSetup.MockServer
+    for psk in (nothing, MockSetup.TEST_PSK)
+        server = psk === nothing ? MockServer.start() : MockServer.start(; psk)
+        plc = psk === nothing ? MockSetup.connect(server; reconnect_delay = 0) :
+                                MockSetup.connect_tls(server; reconnect_delay = 0)
+        tgt = MockSetup.target(server)
+        stop = Threads.Atomic{Bool}(false)
+        try
+            server.delay = 0.02             # responses arrive after short timeouts expire
+            stream = encode_notification_stream([(0x01, [(0x05, UInt8[1, 2])])])
+            noter = Threads.@spawn while !stop[]
+                note = encode_frame(local_address(plc.transport), tgt, 8, AMS_REQUEST, 0, stream)
+                MockServer.send_raw!(server, psk === nothing ? note : note[7:end])
+                sleep(0.001)
+            end
+            workers = [Threads.@spawn begin
+                           ok = 0
+                           while !stop[]
+                               t = plc.transport
+                               try
+                                   request(t, tgt, 4, UInt8[]; timeout = rand((0.005, 0.01, 0.5)))
+                                   ok += 1
+                               catch e
+                                   e isa ADSError || rethrow()
+                                   sleep(0.001)    # the transport may be closed: no busy loop
+                               end
+                           end
+                           ok
+                       end for _ in 1:6]
+            t0 = time()
+            while time() - t0 < 3
+                sleep(0.05)
+                reconnect!(plc)
+            end
+            stop[] = true
+            @test MockSetup.alldone(workers, 10)
+            @test MockSetup.alldone([noter], 10)
+            @test sum(fetch.(workers)) > 0
+            @test reconnects(plc) > 10
+            server.delay = 0.0
+            @test state(plc).ads == ADSSTATE_RUN
+        finally
+            stop[] = true
+            close(plc)
+            close(server)
+        end
+    end
+end

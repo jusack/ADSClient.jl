@@ -21,6 +21,14 @@
     transport(server; kw...) =
         BeckhoffADS.TCPTransport("127.0.0.1", server.tcp_port; local_netid = CLIENT_NETID, kw...)
 
+    "Made-up pre-shared key for the Secure ADS tests."
+    const TEST_PSK = PSK("TestIdentity", "made-up-test-password")
+
+    "Secure ADS connection to a mock server started with `psk` (default `TEST_PSK`)."
+    connect_tls(server; psk = TEST_PSK, timeout = 2, kw...) =
+        ADSConnection(server.netid, server.port; host = "127.0.0.1", psk,
+                      tcp_port = server.tcp_port, local_netid = CLIENT_NETID, timeout, kw...)
+
     "Target address of the mock server."
     target(server) = AmsAddr(server.netid, server.port)
 
