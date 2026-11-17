@@ -13,19 +13,18 @@ README.md ("What to send back"). Never paste the key, the password or the identi
 | TwinCAT version and build on the PLC (e.g. 3.1.4026.12) | |
 | TwinCAT XAE version and build on the test machine | |
 | Test machine OS | |
-| Julia version used for steps 1-3 (`julia +lts --version`) | |
-| Julia version used for step 4 (`julia --version`) | |
-| BeckhoffADS commit for step 4 (`git rev-parse --short HEAD`) | |
-| Wireshark version | |
+| Julia version used for steps 1 and 2 (`julia +lts --version`) | |
+| Julia version used for step 3 (`julia --version`) | |
+| BeckhoffADS commit for step 3 (`git rev-parse --short HEAD`) | |
 | PSK configured on the PLC as password or as hex key? | |
 | Is the identity case-sensitive in the PLC's route configuration (`IdentityCaseSensitive`)? | |
 | Local AMS NetId used (`BECKHOFF_ADS_LOCAL_NETID`) and how it relates to the test machine's TwinCAT NetId | |
-| Was TwinCAT XAE/router connected to the PLC while steps 1, 2 and 4 ran? | |
+| Was TwinCAT XAE/router connected to the PLC while steps 1 to 3 ran? | |
 
 ## Kit self-checks
 
-Output of `probe_raw.jl --selftest`, `probe_raw.jl --loopback`, `probe_tls.jl --loopback`,
-`parse_capture.jl --selftest` (last line of each is enough if all passed):
+Output of `probe_raw.jl --selftest`, `probe_raw.jl --loopback` and `probe_tls.jl --loopback`
+(last line of each is enough if all passed):
 
 ```
 ```
@@ -53,23 +52,7 @@ Note the result of each run:
 |---|---|---|---|---|
 | | | | | |
 
-## Step 3: Wireshark capture of TwinCAT XAE
-
-| Item | Value |
-|---|---|
-| Negotiated cipher suite (Server Hello) | |
-| TLS version in Server Hello | |
-| `renegotiation_info` in Client Hello / Server Hello | |
-| `extended_master_secret` in Client Hello / Server Hello | |
-| Did the "Decrypted TLS" tab appear? | |
-| Export format used (YAML / per direction / tshark) | |
-
-Paste the output of `parse_capture.jl` (at least the last two sections; or attach it):
-
-```
-```
-
-## Step 4: BeckhoffADS smoke test
+## Step 3: BeckhoffADS smoke test
 
 Symbols used (`BECKHOFF_ADS_SYMBOLS`) and their PLC data types:
 
@@ -80,8 +63,7 @@ Paste the output of `smoke_secure.jl`:
 
 ## Optional: plain ADS port 48898
 
-`Test-NetConnection` result and what the capture showed (RST / no answer / SYN-ACK then
-close):
+`Test-NetConnection` result:
 
 ## Notes
 

@@ -1,5 +1,4 @@
-# Shared helpers for the Secure ADS hardware kit (probe_tls.jl, probe_raw.jl,
-# parse_capture.jl, psk_clipboard.jl).
+# Shared helpers for the Secure ADS hardware kit (probe_tls.jl, probe_raw.jl).
 #
 # Deliberately independent of the BeckhoffADS package: the encoders and decoders here are
 # a second, minimal implementation of the wire format so that the probes can diagnose
@@ -577,6 +576,3 @@ function split_frames(bytes::AbstractVector{UInt8})
     end
     return frames, bytes[i:end], notes
 end
-
-looks_like_tls_connect_info(b::AbstractVector{UInt8}) =
-    length(b) >= 6 && rd16(b, 1) >= 64 && rd16(b, 1) <= 64 + 2 * 255 && b[5] == 0x01
