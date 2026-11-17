@@ -345,8 +345,9 @@ end
 # Type description for writing `x`.
 function _write_ptype(e::_SymEntry, x)
     pt = e.ptype
-    pt isa PLCType && return pt
     sz = Int(e.info.size)
+    pt isa PLCStruct && x isa AbstractVector{UInt8} && length(x) == sz && return PLCRaw(sz)
+    pt isa PLCType && return pt
     x isa AbstractVector{UInt8} && length(x) == sz && return PLCRaw(sz)
     x isa PLCFixed && plc_sizeof(typeof(x)) == sz && return plctype(typeof(x))
     return _ptype(e)        # throws
@@ -398,8 +399,9 @@ from the symbol information: numbers via `convert` (out of range or float → in
 exact: `InexactError`), strings with length and character checks, arrays with size checks
 (`ArgumentError`). A struct is written as a whole from a `NamedTuple` with exactly its
 member names (see [`PLCStruct`](@ref)); a missing or surplus field is an `ArgumentError`
-naming it, and padding bytes are written as zero. For PLC types without a type
-description, raw bytes or a [`PLCFixed`](@ref) value of matching size are allowed.
+naming it, and padding bytes are written as zero; raw bytes of the struct's size are
+written as they are. For PLC types without a type description, raw bytes or a
+[`PLCFixed`](@ref) value of matching size are allowed.
 """
 function Base.write(plc::ADSConnection, name::AbstractString, x)
     _with_symbol(plc, name) do e
