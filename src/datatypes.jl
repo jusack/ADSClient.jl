@@ -147,8 +147,6 @@ end
 # Data type information for `name` from the cache or the PLC. Requests are bound to
 # connection `conngen`. Device errors, connection errors and broken entries
 # (ProtocolError) are thrown. The name is sent without a null byte, as for symbol names.
-# Unverified on hardware: that TwinCAT accepts the name without a null byte and answers
-# with the read length DATATYPEINFO_READLEN.
 function _fetch_datatype(plc::ADSConnection, name::AbstractString, conngen::Int)
     key = _symkey(name)
     cached, gen = lock(plc.lock) do

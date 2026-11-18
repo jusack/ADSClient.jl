@@ -13,7 +13,9 @@
 # `subItems` entries of the same layout, each with its own entryLength. Further data up
 # to entryLength (type GUID, copy mask, method, attribute and enum information, selected
 # by flags) is skipped here: member layout, arrays, aliases and enums need none of it.
-# Unverified on hardware: the whole layout (the mock server uses the same encoder).
+# Tested against TwinCAT 3.1.4026 with a struct of elementary, STRING and ARRAY members;
+# entries of aliases, enums and nested types are unverified on hardware (the mock server
+# uses the same encoder).
 
 "Size of the fixed header of an `AdsDatatypeEntry` in bytes."
 const DATATYPE_ENTRY_HEADER_SIZE = 42
