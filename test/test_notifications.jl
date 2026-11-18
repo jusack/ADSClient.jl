@@ -307,8 +307,9 @@ end
             # An iterated subscription that nobody consumes behaves the same
             s = subscribe(plc, "MAIN.b"; mode = :cyclic, cycle_time = 0.005, buffer = 4)
             @test MockSetup.waitfor(() -> dropped_samples(s) >= 10, 10)
-            @test received_samples(s) == 4 && length(NoteSetup.drain(s)) == 4
-            close(s)
+            @test received_samples(s) == 4
+            close(s)                    # keeps the buffered samples; no new ones arrive
+            @test length(NoteSetup.drain(s)) == 4
 
             # close from within the callback
             n = Threads.Atomic{Int}(0)
