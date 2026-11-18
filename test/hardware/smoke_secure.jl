@@ -9,11 +9,14 @@
 #   plc = ADSConnection(netid, port; host, psk)   # tcp_port defaults to 8016 with psk
 #
 # Steps: connect, deviceinfo, state, optional symbol reads (BECKHOFF_ADS_SYMBOLS,
-# comma-separated, e.g. "MAIN.x,MAIN.y"), a sum read of those symbols, a timed loop with
+# comma-separated, e.g. "MAIN.x,MAIN.y"), a sum read of those symbols, optional struct
+# reads (BECKHOFF_ADS_STRUCT_SYMBOLS, variables of a STRUCT type, e.g. "MAIN.stData") with
+# an optional unchanged write-back (BECKHOFF_ADS_STRUCT_WRITE=1), a timed loop with
 # latency statistics, and a forced reconnect. Every step is reported as PASS or FAIL; the
 # exit code is 1 if any step failed. The key, password and identity are never printed.
 #
 # Settings (environment): see README.md. Optional: BECKHOFF_ADS_SYMBOLS,
+# BECKHOFF_ADS_STRUCT_SYMBOLS, BECKHOFF_ADS_STRUCT_WRITE,
 # BECKHOFF_ADS_LOCAL_NETID, BECKHOFF_ADS_TCP_PORT (only passed on when set, so that the
 # default port is exercised otherwise), BECKHOFF_ADS_SMOKE_CYCLES (default 20),
 # BECKHOFF_ADS_SMOKE_HZ (default 2), BECKHOFF_ADS_RECONNECT_PAUSE (seconds before the
@@ -114,6 +117,10 @@ function main()
     lnid = env_optional("BECKHOFF_ADS_LOCAL_NETID")
     lnid === nothing || (kw[:local_netid] = lnid)
     symbols = filter(!isempty, strip.(split(something(env_optional("BECKHOFF_ADS_SYMBOLS"), ""), ',')))
+    structs = filter(!isempty, strip.(split(something(env_optional("BECKHOFF_ADS_STRUCT_SYMBOLS"), ""), ',')))
+    struct_write = get(ENV, "BECKHOFF_ADS_STRUCT_WRITE", "") == "1"
+    isempty(structs) || isdefined(BeckhoffADS, :datatypeinfo) || error(
+        "BECKHOFF_ADS_STRUCT_SYMBOLS is set, but this version of BeckhoffADS has no struct support")
     cycles = round(Int, env_number("BECKHOFF_ADS_SMOKE_CYCLES", 20))
     hz = env_number("BECKHOFF_ADS_SMOKE_HZ", 2)
     pause = env_number("BECKHOFF_ADS_RECONNECT_PAUSE", 5)
@@ -124,6 +131,8 @@ function main()
     println("  target      : $netid:$port on $host, TCP port ", tcp === nothing ? "default (expected 8016)" : tcp)
     println("  local NetId : ", something(lnid, "derived by the package"))
     println("  symbols     : ", isempty(symbols) ? "none" : join(symbols, ", "))
+    println("  structs     : ", isempty(structs) ? "none" : join(structs, ", "),
+            struct_write ? " (with write-back)" : "")
     println("  PSK         : ", isempty(pw) ? "from BECKHOFF_ADS_PSK_HEX" : "from identity and password", " (not shown)")
     println()
 
@@ -150,6 +159,16 @@ function main()
         if !isempty(symbols)
             step("sum read ($(length(symbols)) symbols)") do
                 v = read(plc, symbols)
+                v, short(v)
+            end
+        end
+        for name in structs
+            struct_step(plc, name, struct_write)
+        end
+        if length(structs) > 1
+            step("sum read ($(length(structs)) structs)") do
+                v = read(plc, structs)
+                v == [read(plc, n) for n in structs] || error("sum read differs from single reads")
                 v, short(v)
             end
         end
@@ -187,6 +206,39 @@ function main()
         end
     end
     return summary()
+end
+
+# Struct steps: the type information, a read that must yield a NamedTuple (or an array of
+# them) and agree with the raw bytes in size, and optionally writing the value back
+# unchanged. The write-back puts the value read a moment earlier back into the PLC; run it
+# only on a variable the PLC program does not change in the meantime.
+function struct_step(plc, name, write_back)
+    info = step("symbolinfo $name") do
+        si = symbolinfo(plc, name)
+        si, "type $(si.typename), $(Int(si.size)) bytes"
+    end
+    info === nothing && return
+    step("datatypeinfo $(info.typename)") do
+        dt = getfield(BeckhoffADS, :datatypeinfo)(plc, info.typename)
+        dt, short(dt)
+    end
+    v = step("read struct $name") do
+        x = read(plc, name)
+        isnt = x isa NamedTuple || (x isa AbstractArray && eltype(x) <: NamedTuple)
+        isnt || error("expected a NamedTuple, got $(typeof(x)): $(short(x))")
+        raw = read(plc, name, Vector{UInt8})
+        length(raw) == info.size || error("raw read has $(length(raw)) bytes, symbol $(Int(info.size))")
+        x, "$(short(x)) :: $(typeof(x))"
+    end
+    v === nothing && return
+    write_back || return
+    step("write back $name") do
+        write(plc, name, v)
+        w = read(plc, name)
+        w == v || error("value after writing back differs: $(short(w))")
+        w, "unchanged after write-back"
+    end
+    return
 end
 
 function summary()
