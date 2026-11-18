@@ -43,6 +43,11 @@ const ADSIGRP_SYM_DT_UPLOAD = UInt32(0xF00E)
 const ADSIGRP_SYM_UPLOADINFO2 = UInt32(0xF00F)
 "IndexGroup: notification on a named handle."
 const ADSIGRP_SYMNOTE = UInt32(0xF010)
+"""
+IndexGroup: data type information by name (ReadWrite, type name as write data). Not in
+AdsDef.h; value from jisotalo/ads-client (MIT).
+"""
+const ADSIGRP_SYM_DT_INFOBYNAMEEX = UInt32(0xF011)
 
 "Sum command: several reads in one ReadWrite."
 const ADSIGRP_SUMUP_READ = UInt32(0xF080)

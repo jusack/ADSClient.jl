@@ -32,8 +32,7 @@ arrive in quick succession, so `reconnect_delay` defaults to 5 s with `psk`
 (`SECURE_ADS_RECONNECT_DELAY`) instead of 1 s. With `psk`, `local_netid` can be any
 NetId but must differ from the NetId of a TwinCAT installation on the same computer
 (see [`TLSTransport`](@ref)).
-Tested against TwinCAT 3.1.4026 for connecting, reading and reconnecting; writing over
-Secure ADS is unverified on hardware.
+Tested against TwinCAT 3.1.4026 for connecting, reading, writing and reconnecting.
 
 The connection caches symbol information and handles for access by name
 (see [`symbolinfo`](@ref), [`ADSSymbol`](@ref)); `close` releases the handles.
@@ -99,6 +98,9 @@ mutable struct ADSConnection
     # Symbol cache: normalized name -> info, type description, possibly handle. Every entry
     # with a handle belongs to the current connection (`conngen`).
     const symcache::Dict{String,_SymEntry}
+    # Data type information: normalized type name -> entry; emptied whenever `symgen`
+    # is incremented.
+    const dtcache::Dict{String,DataTypeInfo}
     # Incremented on every detected program change (0x711), every reconnect and on close.
     symgen::Int
     # Reconnect
@@ -131,7 +133,8 @@ mutable struct ADSConnection
             "reconnect = true requires `transport_factory` (or the form with `host`)"))
         lk = ReentrantLock()
         plc = new(transport, target, lk, Threads.Condition(lk), _seconds(timeout), false,
-                  _check_encoding(string_encoding), Dict{String,_SymEntry}(), 0,
+                  _check_encoding(string_encoding), Dict{String,_SymEntry}(),
+                  Dict{String,DataTypeInfo}(), 0,
                   factory, reconnect, _seconds0(reconnect_delay),
                   _check_after_timeouts(reconnect_after_timeouts),
                   1, false, nothing, -Inf, nothing, 0, 0, _Notifications())
@@ -218,6 +221,7 @@ function Base.close(plc::ADSConnection)
     handles, wasclosed, secs, t, gen, cancel = lock(plc.lock) do
         h = UInt32[e.handle for e in values(plc.symcache) if e.hashandle && e.conngen == plc.conngen]
         empty!(plc.symcache)
+        empty!(plc.dtcache)
         plc.symgen += 1
         w = plc.closed
         plc.closed = true
@@ -398,7 +402,8 @@ function _acquire!(plc::ADSConnection, context::AbstractString;
 end
 
 # Performs a connection attempt (plc.connecting is set). On success the new transport is
-# installed, the symbol cache is discarded without releasing and `symgen` is incremented.
+# installed, the symbol cache is discarded without releasing, the data type cache is
+# emptied and `symgen` is incremented.
 # If the connection has been closed in the meantime, the new transport is closed again
 # immediately, before `connecting` is reset (which `close` waits for).
 function _connect!(plc::ADSConnection, old::AbstractTransport, cancel::_ConnectCancel,
@@ -425,6 +430,7 @@ function _connect!(plc::ADSConnection, old::AbstractTransport, cancel::_ConnectC
                 plc.last_failure = -Inf
                 plc.last_error = nothing
                 empty!(plc.symcache)
+                empty!(plc.dtcache)
                 plc.symgen += 1
                 _install_sink!(plc, newt, plc.conngen)
                 true

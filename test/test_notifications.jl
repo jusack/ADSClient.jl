@@ -508,3 +508,28 @@ end
         close(server)
     end
 end
+
+@testitem "Notifications: struct by symbol name" tags = [:integration] setup = [MockSetup, NoteSetup] begin
+    MockServer = MockSetup.MockServer
+    server = MockServer.start()
+    MockServer.add_struct_type!(server, "ST_Pt", ["a" => "BYTE", "n" => "DINT"])
+    MockServer.add_struct_symbol!(server, "MAIN.stPt", "ST_Pt",
+                                  UInt8[0x01, 0, 0, 0, 0x05, 0, 0, 0])
+    plc = MockSetup.connect(server)
+    try
+        ch, f = NoteSetup.collector()
+        sub = subscribe(f, plc, "MAIN.stPt")
+        @test NoteSetup.next(ch)[1] == (a = 0x01, n = Int32(5))
+        MockServer.set_symbol_value!(server, "MAIN.stPt", UInt8[0x02, 0, 0, 0, 0x07, 0, 0, 0])
+        @test NoteSetup.until_value(ch, (a = 0x02, n = Int32(7))) !== :timeout
+        T = typeof((a = 0x01, n = Int32(5)))
+        typed = subscribe(plc, "MAIN.stPt", T)
+        @test typed isa Subscription{T}
+        @test first(take!(typed)) == (a = 0x02, n = Int32(7))
+        close(typed)
+        close(sub)
+    finally
+        close(plc)
+        close(server)
+    end
+end

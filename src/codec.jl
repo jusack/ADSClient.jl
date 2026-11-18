@@ -4,7 +4,7 @@
 # - Julia type level for types that correspond 1:1 to a PLC type: `plc_sizeof(T)`,
 #   `decode(T, bytes)`, `encode(x)` (primitive types and the time types from `Dates`).
 # - Type descriptions (`PLCType`) for everything that needs a size or an encoding
-#   (STRING(n), WSTRING(n), ARRAY …) or is ambiguous: `plc_sizeof(pt)`,
+#   (STRING(n), WSTRING(n), ARRAY …, STRUCT) or is ambiguous: `plc_sizeof(pt)`,
 #   `decode(pt, bytes; encoding)`, `encode(pt, x; encoding)`, `juliatype(pt)`.
 #   `parse_plctype` creates them from TwinCAT type names.
 # All values are little-endian, regardless of the host's byte order.
@@ -115,7 +115,7 @@ _to_unsigned(x::PLCPrimitive) = reinterpret(_utype(typeof(x)), x)
 
 Description of a PLC data type (size, encoding, corresponding Julia type). Subtypes:
 [`PLCPrim`](@ref), [`PLCString`](@ref), [`PLCTime`](@ref), [`PLCArray`](@ref),
-[`PLCRaw`](@ref). Interface: [`plc_sizeof`](@ref), [`decode`](@ref),
+[`PLCStruct`](@ref), [`PLCRaw`](@ref). Interface: [`plc_sizeof`](@ref), [`decode`](@ref),
 [`encode`](@ref), [`juliatype`](@ref).
 """
 abstract type PLCType end
@@ -198,14 +198,84 @@ PLCArray(elem::PLCType, n::Integer; lower::Integer = 0) = PLCArray(elem, (n,); l
 """
     PLCRaw(n)
 
-Raw bytes of fixed size ↔ `Vector{UInt8}`. Fallback for types the codec does not
-know (structs, enums, aliases, pointers …).
+Raw bytes of fixed size ↔ `Vector{UInt8}`. Fallback for types that neither the codec nor
+the PLC's data type information describes (e.g. pointers).
 """
 struct PLCRaw <: PLCType
     n::Int
     function PLCRaw(n::Integer)
         0 <= n <= MAX_FRAME_SIZE || throw(ArgumentError("size out of range: $n"))
         return new(Int(n))
+    end
+end
+
+"""
+    PLCStruct(fields, size; name = "")
+
+STRUCT, function block or UNION of `size` bytes. `fields` is an iterable of
+`(name::Symbol, offset::Integer, type::PLCType)` in the order of declaration; `offset` is the
+byte offset of the member in the struct, so padding and packing are whatever the offsets
+say. Julia value: `NamedTuple` with the member names as keys and `juliatype(type)` as
+values, e.g. `@NamedTuple{nId::Int16, rValue::Float32}`. `name` is the PLC type name
+(used in messages).
+
+Members must lie within `size` bytes and have distinct names. Members may overlap (UNION);
+such a struct can be read but not written.
+
+Encoding requires a `NamedTuple` with exactly the member names (in any order); a missing
+or surplus field is an `ArgumentError` naming the field. Bytes not covered by any member
+(padding) are written as zero. A gap between members that is at least as large as the
+alignment of the following member (or, at the end, of the largest member) cannot be
+padding; it holds data the members do not describe (e.g. internal data of a function
+block), so such a struct can be read but not written.
+
+Usually created from the PLC's data type information (see [`datatypeinfo`](@ref)); `read`
+and `write` by symbol name do this automatically.
+"""
+struct PLCStruct{NT<:NamedTuple} <: PLCType
+    name::String
+    offsets::Vector{Int}
+    types::Vector{PLCType}
+    size::Int
+    overlapping::Bool
+    hole::Union{Nothing,Tuple{Int,Int}}     # first region that cannot be padding: (offset, length)
+    function PLCStruct(fields, size::Integer; name::AbstractString = "")
+        0 <= size <= MAX_FRAME_SIZE || throw(ArgumentError("struct size out of range: $size"))
+        names = Symbol[]
+        offsets = Int[]
+        types = PLCType[]
+        for (fname, off, t) in fields
+            fname = Symbol(fname)
+            fname in names && throw(ArgumentError(
+                "struct $(repr(String(name))): duplicate member name $fname"))
+            t isa PLCType || throw(ArgumentError(
+                "struct $(repr(String(name))): member $fname has no type description: $t"))
+            0 <= off && off + plc_sizeof(t) <= size || throw(ArgumentError(
+                "struct $(repr(String(name))) ($size bytes): member $fname " *
+                "($(plc_sizeof(t)) bytes at offset $off) lies outside the struct"))
+            push!(names, fname)
+            push!(offsets, Int(off))
+            push!(types, t)
+        end
+        # Sorted by offset, a member that starts before the previous one ends overlaps it.
+        p = sortperm(offsets)
+        overlapping = any(k -> offsets[p[k]] < offsets[p[k-1]] + plc_sizeof(types[p[k-1]]),
+                          2:length(p))
+        # Padding before a member is shorter than its alignment, at the end shorter than
+        # the largest alignment.
+        hole = nothing
+        pos = 0
+        for k in p
+            al = _plc_align(types[k])
+            if hole === nothing && offsets[k] - pos >= al
+                hole = (pos, offsets[k] - pos)
+            end
+            pos = max(pos, offsets[k] + plc_sizeof(types[k]))
+        end
+        maxal = maximum(_plc_align, types; init = 1)
+        hole === nothing && size - pos >= maxal && (hole = (pos, size - pos))
+        NT = NamedTuple{Tuple(names),Tuple{map(juliatype, types)...}}
+        return new{NT}(String(name), offsets, types, Int(size), overlapping, hole)
     end
 end
 
@@ -221,6 +291,7 @@ juliatype(::Type{PLCString}) = String
 juliatype(::Type{PLCTime{T}}) where {T} = T
 juliatype(::Type{PLCRaw}) = Vector{UInt8}
 juliatype(::Type{PLCArray{E,N}}) where {E,N} = Array{juliatype(E),N}
+juliatype(::Type{PLCStruct{NT}}) where {NT} = NT
 
 """
     plctype(T::Type) -> PLCType
@@ -239,6 +310,7 @@ plc_sizeof(::PLCTime{Nanosecond}) = 8
 plc_sizeof(::PLCTime) = 4
 plc_sizeof(pt::PLCArray) = prod(pt.dims) * plc_sizeof(pt.elem)
 plc_sizeof(pt::PLCRaw) = pt.n
+plc_sizeof(pt::PLCStruct) = pt.size
 plc_sizeof(::Type{T}) where {T<:PLCTimeType} = plc_sizeof(PLCTime{T}())
 
 function Base.show(io::IO, pt::PLCString)
@@ -248,6 +320,11 @@ Base.show(io::IO, ::PLCPrim{T}) where {T} = print(io, "PLCPrim(", T, ')')
 Base.show(io::IO, ::PLCTime{T}) where {T} = print(io, "PLCTime(", T, ')')
 function Base.show(io::IO, pt::PLCArray)
     print(io, "PLCArray(", pt.elem, ", ", pt.dims, "; lower = ", pt.lower, ')')
+end
+function Base.show(io::IO, pt::PLCStruct{NT}) where {NT}
+    print(io, "PLCStruct(")
+    isempty(pt.name) || print(io, pt.name, ": ")
+    print(io, length(pt.types), " members, ", pt.size, " bytes)")
 end
 
 const _ENCODINGS = (:windows1252, :utf8)
@@ -500,6 +577,58 @@ function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCArray{E,N}, x::AbstractArra
     return buf
 end
 
+# --- Structs ---
+
+function _decode(pt::PLCStruct{NT}, bytes, f::Int, enc::Symbol) where {NT}
+    vals = ntuple(i -> _decode(pt.types[i], bytes, f + pt.offsets[i], enc), length(pt.types))
+    return NT(vals)
+end
+
+_structname(pt::PLCStruct) = isempty(pt.name) ? "struct" : pt.name
+
+# Natural alignment of a type in bytes (TwinCAT aligns to at most 8 bytes).
+_plc_align(::PLCPrim{T}) where {T} = sizeof(T)
+_plc_align(pt::PLCTime) = plc_sizeof(pt)
+_plc_align(pt::PLCString) = pt.wide ? 2 : 1
+_plc_align(pt::PLCArray) = _plc_align(pt.elem)
+_plc_align(pt::PLCStruct) = maximum(_plc_align, pt.types; init = 1)
+_plc_align(::PLCRaw) = 1
+
+function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCStruct{NT}, x::NamedTuple,
+                  enc::Symbol) where {NT}
+    names = fieldnames(NT)
+    for k in keys(x)
+        k in names || throw(ArgumentError(
+            "$(_structname(pt)) has no member $k (members: $(join(names, ", ")))"))
+    end
+    for k in names
+        haskey(x, k) || throw(ArgumentError("value for $(_structname(pt)) lacks member $k"))
+    end
+    pt.overlapping && throw(ArgumentError(
+        "$(_structname(pt)) has overlapping members (UNION) and cannot be written as a whole"))
+    pt.hole === nothing || throw(ArgumentError(
+        "$(_structname(pt)) has $(pt.hole[2]) bytes at offset $(pt.hole[1]) that no member " *
+        "describes (e.g. internal data of a function block); it cannot be written as a " *
+        "whole, write its members individually"))
+    for (i, k) in enumerate(names)
+        try
+            _encode!(buf, f + pt.offsets[i], pt.types[i], x[k], enc)
+        catch e
+            e isa ArgumentError || rethrow()
+            throw(ArgumentError(string("member ", k, ": ", e.msg)))
+        end
+    end
+    return buf
+end
+
+Base.:(==)(a::PLCStruct, b::PLCStruct) =
+    typeof(a) === typeof(b) && a.name == b.name && a.offsets == b.offsets &&
+    a.types == b.types && a.size == b.size
+Base.hash(pt::PLCStruct, h::UInt) =
+    hash((typeof(pt), pt.name, pt.offsets, pt.types, pt.size), hash(:PLCStruct, h))
+Base.:(==)(a::PLCArray, b::PLCArray) = a.elem == b.elem && a.dims == b.dims && a.lower == b.lower
+Base.hash(pt::PLCArray, h::UInt) = hash((pt.elem, pt.dims, pt.lower), hash(:PLCArray, h))
+
 # ---------------------------------------------------------------------------
 # TwinCAT type names
 # ---------------------------------------------------------------------------
@@ -543,27 +672,36 @@ function _parse_plctype(typename::AbstractString)
         end
         return PLCString(n, wide)
     end
-    m = match(_RE_ARRAY, s)
-    if m !== nothing
-        bounds = split(m.captures[1], ',')
-        lower = Int[]
-        dims = Int[]
-        for b in bounds
-            bm = match(_RE_BOUND, b)
-            bm === nothing && return nothing     # e.g. symbolic bounds: unknown
-            lo = parse(Int, bm.captures[1])
-            hi = parse(Int, bm.captures[2])
-            hi >= lo || throw(ArgumentError(
-                "array upper bound $hi smaller than lower bound $lo in $(repr(typename))"))
-            push!(lower, lo)
-            push!(dims, hi - lo + 1)
-        end
-        elem = _parse_plctype(m.captures[2])
+    a = _parse_array_name(s)
+    if a !== nothing
+        dims, lower, elemname = a
+        elem = _parse_plctype(elemname)
         elem === nothing && return nothing
-        N = length(dims)
-        return PLCArray(elem, NTuple{N,Int}(dims); lower = NTuple{N,Int}(lower))
+        return PLCArray(elem, dims; lower)
     end
     return nothing
+end
+
+# `ARRAY [lo..hi, …] OF elem` with numeric bounds: `(dims, lower, elem type name)`;
+# `nothing` for other names or symbolic bounds. Upper bound < lower bound: ArgumentError.
+function _parse_array_name(typename::AbstractString)
+    m = match(_RE_ARRAY, strip(typename))
+    m === nothing && return nothing
+    bounds = split(m.captures[1], ',')
+    lower = Int[]
+    dims = Int[]
+    for b in bounds
+        bm = match(_RE_BOUND, b)
+        bm === nothing && return nothing     # e.g. symbolic bounds: unknown
+        lo = parse(Int, bm.captures[1])
+        hi = parse(Int, bm.captures[2])
+        hi >= lo || throw(ArgumentError(
+            "array upper bound $hi smaller than lower bound $lo in $(repr(String(typename)))"))
+        push!(lower, lo)
+        push!(dims, hi - lo + 1)
+    end
+    N = length(dims)
+    return NTuple{N,Int}(dims), NTuple{N,Int}(lower), String(m.captures[2])
 end
 
 """
@@ -575,8 +713,10 @@ Type description for a TwinCAT type name as returned by the symbol information, 
 `"ARRAY [0..4] OF STRING(20)"`. Case and whitespace do not matter.
 
 Unknown types (structs, enums, aliases, pointers, arrays with symbolic bounds
-or an unknown element type) yield `PLCRaw(size)`. For known types the computed size
-must equal `size` (the reported symbol size), otherwise `ArgumentError`.
+or an unknown element type) yield `PLCRaw(size)`; access by symbol name resolves such
+types from the PLC's data type information instead (see [`datatypeinfo`](@ref)). For known
+types the computed size must equal `size` (the reported symbol size), otherwise
+`ArgumentError`.
 """
 function parse_plctype(typename::AbstractString, size::Integer)
     size >= 0 || throw(ArgumentError("negative symbol size: $size"))

@@ -858,6 +858,8 @@ function handle_readwrite(s::Server, group::UInt32, offset::UInt32, readlen::UIn
                                                    sym.flags, sym.comment); extra = s.info_extra)
             readlen >= length(entry) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
             return UInt32(0), entry
+        elseif group == ADSIGRP_SYM_DT_INFOBYNAMEEX
+            return handle_datatype_query(s, readlen, data)     # datatypes.jl
         elseif group == ADSIGRP_SUMUP_READ
             return _sum_read(s, offset, readlen, data)
         elseif group == ADSIGRP_SUMUP_WRITE
@@ -966,5 +968,7 @@ function _sum_readwrite(s::Server, n::UInt32, readlen::UInt32, data::Vector{UInt
 end
 
 include("notifications.jl")
+
+include("datatypes.jl")
 
 end # module MockServer

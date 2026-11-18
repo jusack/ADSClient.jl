@@ -402,7 +402,7 @@ function _symbol_resolver(name::String, T)
     return function (plc::ADSConnection, gen::Int)
         info, _ = _fetch_one(plc, name, true, false; conngen = gen)
         info isa ADSError && throw(info)
-        e = _SymEntry(info::SymbolInfo, nothing, gen)
+        e = _SymEntry(info::SymbolInfo, _symbol_ptype(plc, info, gen), nothing, gen)
         pt = T === nothing ? _ptype(e) : _ptype_for(T, e)
         n = plc_sizeof(pt)
         return info.group, info.offset, n, _SampleDecoder(pt, n, plc.string_encoding, name)
@@ -856,6 +856,7 @@ function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{An
     if changed
         lock(plc.lock) do
             filter!(kv -> last(kv).hashandle, plc.symcache)
+            empty!(plc.dtcache)
             plc.symgen += 1
         end
         for s in symsubs

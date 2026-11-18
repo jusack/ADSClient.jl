@@ -105,6 +105,13 @@ SOFTWARE.
 
 Source: <https://github.com/jisotalo/ads-client> (commit `31b8404`)
 
+The layout of the `AdsDatatypeEntry` (header fields, texts, array dimensions, nested
+sub-item entries), the values of the data type flags, the index group
+`ADSIGRP_SYM_DT_INFOBYNAMEEX` (0xF011), and the facts that a query by type name returns
+only the direct members and that enums carry their base type in the type field follow
+this project. No code was copied. `src/datatypeinfo.jl` carries a corresponding note in
+its file header.
+
 For device notifications, addressing a symbol through the IndexGroup/IndexOffset of its
 symbol information, watching the symbol version (`ADSIGRP_SYM_VERSION`) with an on-change
 notification to detect a new PLC program, and registering all subscriptions again after

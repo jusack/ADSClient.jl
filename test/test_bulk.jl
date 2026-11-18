@@ -336,10 +336,11 @@ end
 
     plc = MockSetup.connect(server)
     try
-        # The first access builds the cache: 1× resolve (sum ReadWrite), 1× read
+        # The first access builds the cache: 1× resolve (sum ReadWrite), 1× data type query
+        # for ST_Motor (the mock has none: raw bytes), 1× read
         n0 = server.request_count
         v = read(plc, names)
-        @test server.request_count - n0 == 2
+        @test server.request_count - n0 == 3
         @test v == expected
         @test all(typeof(v[i]) === typeof(expected[i]) for i in 1:30)
         # Cycles with values changed in between: exactly ONE frame each
@@ -400,7 +401,7 @@ end
         MockServer.bump_symbol_version!(server)
         n0 = server.request_count
         @test collect(values(read(g))) == expected
-        @test server.request_count - n0 == 3               # 0x711, resolve, read
+        @test server.request_count - n0 == 4               # 0x711, resolve, ST_Motor, read
         n0 = server.request_count
         @test collect(values(read(g))) == expected
         @test server.request_count - n0 == 1
@@ -410,7 +411,7 @@ end
         @test read(plc, "GVL.nDint") === Int32(5)          # discards the cache (symgen increases)
         n0 = server.request_count
         @test collect(values(read(g))) == expected
-        @test server.request_count - n0 == 3               # read (29× 0x711), resolve, read
+        @test server.request_count - n0 == 4               # read (29× 0x711), resolve, ST_Motor, read
 
         # Concurrent bulk reads from several tasks
         n0 = server.request_count
