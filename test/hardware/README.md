@@ -28,9 +28,8 @@ None of the files here is part of the package's automated test suite.
 | 1 | TLS handshake per PSK cipher; what the server offers without PSK | `probe_tls.jl` | kit environment |
 | 2 | Raw Secure ADS exchange: TlsConnectInfo, ReadDeviceInfo, ReadState; frame with AMS/TCP header | `probe_raw.jl` | kit environment |
 | 3 | BeckhoffADS smoke test over Secure ADS | `smoke_secure.jl` | package environment, a BeckhoffADS version with Secure ADS support |
-| 4 | Notifications across a PLC program change (interactive) | `program_change.jl` | as step 3, plus `subscribe`; XAE with the PLC project |
 
-Run them in this order. If step 1 fails, steps 2 to 4 cannot work.
+Run them in this order. If step 1 fails, steps 2 and 3 cannot work.
 
 Step 3 is written against the following API, which must exist in the checked-out
 BeckhoffADS version: `PSK(identity, password)` or `PSK(identity, key::Vector{UInt8})`, and
@@ -106,13 +105,10 @@ other characters use `BECKHOFF_ADS_PSK_HEX`.
 | `BECKHOFF_ADS_SMOKE_CYCLES`, `BECKHOFF_ADS_SMOKE_HZ` | 20, 2 | timed loop in step 3 |
 | `BECKHOFF_ADS_OPENSSL` | OpenSSL_jll | path of an `openssl.exe` to use instead |
 | `BECKHOFF_ADS_DEBUG` | unset | `1`: stack traces in step 3 |
-| `BECKHOFF_ADS_NOTIFY_SYMBOL` | unset | step 3: symbol for the notification steps (skipped if unset); step 4: required |
+| `BECKHOFF_ADS_NOTIFY_SYMBOL` | unset | step 3: symbol for the notification steps (skipped if unset) |
 | `BECKHOFF_ADS_NOTIFY_SECONDS` | 5 | step 3: how long to collect notification samples |
-| `BECKHOFF_ADS_NOTIFY_MODE` | `onchange` (step 3), `cyclic` (step 4) | `onchange` or `cyclic` |
-| `BECKHOFF_ADS_NOTIFY_CYCLE_MS` | 100 | steps 3 and 4: cycle time of the notification in ms |
-| `BECKHOFF_ADS_CHANGE_WAIT` | 300 | step 4: seconds to wait for the program change |
-| `BECKHOFF_ADS_CHANGE_OBSERVE` | 10 | step 4: seconds to observe after the change |
-| `BECKHOFF_ADS_CHANGE_EXPECT` | `kept` | step 4: `kept` (the symbol still exists after the change) or `removed` (it was removed or renamed) |
+| `BECKHOFF_ADS_NOTIFY_MODE` | `onchange` | step 3: `onchange` or `cyclic` |
+| `BECKHOFF_ADS_NOTIFY_CYCLE_MS` | 100 | step 3: cycle time of the notification in ms |
 
 **Local NetId.** Use the AMS NetId of the test machine as TwinCAT knows it (tray icon or
 XAE: SYSTEM > Routes > NetId Management), because the PLC's route for this machine was
@@ -148,37 +144,6 @@ subscription. A symbol whose value changes in every PLC cycle (e.g. a counter) g
 most informative result; with `onchange` and a constant value, only the initial sample
 arrives.
 
-### Step 4: program change
-
-Step 4 subscribes to `BECKHOFF_ADS_NOTIFY_SYMBOL`, then waits until the PLC program is
-changed in XAE and checks how the subscription behaves. Run it without redirecting the
-output, because it prints when to make the change:
-
-```powershell
-julia --project=. test/hardware/program_change.jl
-```
-
-When `>>> Now change the PLC program in XAE` appears, make one of the changes below in
-XAE and copy the complete output afterwards. One change per run; run the script once for
-each case:
-
-1. **Online change, variable moves.** In the declaration of the POU that contains the
-   symbol (e.g. `MAIN`), insert a new variable *before* it, for example
-   `aPad : ARRAY[0..99] OF BYTE;`, then *Login* and choose *Login with online change*.
-   This moves the symbol to a new address. Expected: samples continue and follow the
-   values that reads return.
-2. **Download.** Make any change, then *Login* and choose *Login with download*, and
-   start the PLC again (*Start*). Expected: as case 1; the output shows how long no
-   samples arrived (largest gap).
-3. **Symbol removed.** Rename the symbol (e.g. `count` to `count2`), log in with online
-   change, and run the script with `$env:BECKHOFF_ADS_CHANGE_EXPECT = "removed"`.
-   Expected: the subscription ends with "symbol not found". Set the variable back to
-   `kept` and rename the symbol back afterwards.
-
-The script reads the symbol version (`ADSIGRP_SYM_VERSION`) every 0.25 s; TwinCAT
-increases it when a changed program is loaded. If it does not change within
-`BECKHOFF_ADS_CHANGE_WAIT` seconds, the step fails.
-
 `probe_raw.jl --skip-header-test` leaves out the second connection (the frame with
 AMS/TCP header). All scripts exit with status 1 on failure and print the reason.
 
@@ -189,7 +154,6 @@ Safe to share (the scripts never print or save the key, the password or the iden
 - `probe_report.txt` (step 1)
 - `probe_raw_report.txt` (step 2)
 - the output of `smoke_secure.jl` (step 3)
-- the output of `program_change.jl` for each case (step 4)
 - the filled-in [`RESULTS_TEMPLATE.md`](RESULTS_TEMPLATE.md)
 
 These contain IP addresses, AMS NetIds, host names and device names.

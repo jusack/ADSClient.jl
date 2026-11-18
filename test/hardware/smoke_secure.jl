@@ -99,13 +99,7 @@ function latency_stats(ms::Vector{Float64})
            "p95=$(r(q(0.95))) max=$(r(s[end])) ms"
 end
 
-"""
-    connection_from_env() -> (; netid, port, kw, header)
-
-Read the connection settings from the environment (see README.md): `ADSConnection(netid,
-port; kw...)` connects; `header` lists the settings as (label, text) pairs without secrets.
-"""
-function connection_from_env()
+function main()
     isdefined(BeckhoffADS, :PSK) || error(
         "this version of BeckhoffADS ($(pkgdir(BeckhoffADS))) has no PSK type; " *
         "check out a version with Secure ADS support")
@@ -128,33 +122,19 @@ function connection_from_env()
     tcp === nothing || (kw[:tcp_port] = parse(Int, tcp))
     lnid = env_optional("BECKHOFF_ADS_LOCAL_NETID")
     lnid === nothing || (kw[:local_netid] = lnid)
-    header = [
-        ("package", "$(pkgdir(BeckhoffADS)) (version $(pkgversion(BeckhoffADS)))"),
-        ("Julia", string(VERSION)),
-        ("target", "$netid:$port on $host, TCP port " * (tcp === nothing ? "default (expected 8016)" : tcp)),
-        ("local NetId", something(lnid, "derived by the package")),
-        ("PSK", (isempty(pw) ? "from BECKHOFF_ADS_PSK_HEX" : "from identity and password") * " (not shown)"),
-    ]
-    return (; netid, port, kw, header)
-end
-
-function print_header(title, header)
-    println(title)
-    for (label, text) in header
-        println("  ", rpad(label, 12), ": ", text)
-    end
-    println()
-    return
-end
-
-function main()
-    (; netid, port, kw, header) = connection_from_env()
     symbols = filter(!isempty, strip.(split(something(env_optional("BECKHOFF_ADS_SYMBOLS"), ""), ',')))
     cycles = round(Int, env_number("BECKHOFF_ADS_SMOKE_CYCLES", 20))
     hz = env_number("BECKHOFF_ADS_SMOKE_HZ", 2)
     pause = env_number("BECKHOFF_ADS_RECONNECT_PAUSE", 5)
-    push!(header, ("symbols", isempty(symbols) ? "none" : join(symbols, ", ")))
-    print_header("BeckhoffADS Secure ADS smoke test", header)
+
+    println("BeckhoffADS Secure ADS smoke test")
+    println("  package     : ", pkgdir(BeckhoffADS), " (version ", pkgversion(BeckhoffADS), ")")
+    println("  Julia       : ", VERSION)
+    println("  target      : $netid:$port on $host, TCP port ", tcp === nothing ? "default (expected 8016)" : tcp)
+    println("  local NetId : ", something(lnid, "derived by the package"))
+    println("  symbols     : ", isempty(symbols) ? "none" : join(symbols, ", "))
+    println("  PSK         : ", isempty(pw) ? "from BECKHOFF_ADS_PSK_HEX" : "from identity and password", " (not shown)")
+    println()
 
     plc = step("connect") do
         c = ADSConnection(netid, port; kw...)
