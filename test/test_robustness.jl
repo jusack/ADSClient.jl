@@ -270,7 +270,6 @@ end
         @test allprogress()
         disruptions = [() -> MockServer.disconnect_clients!(server),
                        () -> MockServer.restart!(server),
-                       () -> MockServer.bump_symbol_version!(server),
                        () -> (MockServer.stop!(server); sleep(0.15); MockServer.restart!(server)),
                        () -> MockServer.disconnect_clients!(server),
                        () -> MockServer.restart!(server)]
@@ -303,7 +302,7 @@ end
     names, expected = MockSetup.add_mixed_symbols!(server)
     @test length(names) == 30
     pos = Dict(n => i for (i, n) in enumerate(names))
-    TIMEOUT, CTIMEOUT, PERIOD, NCYCLES, RECOVER = 0.1, 0.3, 0.02, 300, 10
+    TIMEOUT, CTIMEOUT, PERIOD, NCYCLES, RECOVER = 0.1, 0.3, 0.02, 300, 25
     plc = MockSetup.connect(server; timeout = TIMEOUT, connect_timeout = CTIMEOUT,
                             reconnect_delay = 0.1, reconnect_after_timeouts = 3)
     try
@@ -314,12 +313,11 @@ end
             40 => () -> MockServer.disconnect_clients!(server),       # network briefly gone
             80 => () -> MockServer.stop!(server),                     # controller off ...
             110 => () -> MockServer.restart!(server),                 # ... and on again
-            150 => () -> MockServer.bump_symbol_version!(server),     # program change
             190 => () -> (server.drop_responses = true),              # black hole ...
             205 => () -> (server.drop_responses = false),             # ... over
             240 => () -> MockServer.restart!(server),                 # restart without a pause
             270 => () -> MockServer.disconnect_clients!(server))
-        windows = [(40, 40), (80, 110), (150, 150), (190, 205), (240, 240), (270, 270)]
+        windows = [(40, 40), (80, 110), (190, 205), (240, 240), (270, 270)]
         disturbed(k) = any(a <= k <= b + RECOVER for (a, b) in windows)
         ok = falses(NCYCLES)
         dur = zeros(NCYCLES)

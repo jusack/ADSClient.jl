@@ -183,7 +183,7 @@ end
         names = ["MAIN.a", "MAIN.b", "GVL.c"]
         n0 = server.request_count
         @test read(plc, names) == Any[Int16(1), 2.5, "x"]
-        @test server.request_count - n0 == 2               # resolve + read
+        @test server.request_count - n0 == 3               # symbol version, resolve, read
         fr = MockServer.received_frames(server)
         @test group_of(fr[end-1]) == 0xF082 && offset_of(fr[end-1]) == 6   # 3 infos + 3 handles
         @test group_of(fr[end]) == 0xF080 && offset_of(fr[end]) == 3
@@ -232,7 +232,7 @@ end
     end
 end
 
-@testitem "Bulk: symbol version, type change, many symbols" tags = [:integration] setup = [MockSetup] begin
+@testitem "Bulk: program change, many symbols" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.a", "INT", 1)
@@ -242,29 +242,24 @@ end
     names = ["MAIN.a", "MAIN.b", "MAIN.c"]
     try
         @test read(plc, names) == Any[Int16(1), "ab", 1.5f0]
+        # New program: the sum read reports 0x711 and closes the connection
         MockServer.bump_symbol_version!(server)
-        n0 = server.request_count
+        @test MockSetup.isprogramchange(MockSetup.quietcatch(() -> read(plc, names)))
+        @test !isopen(plc)
+        # A single handle unknown to the device (0x710) in a sum write
+        global plc = MockSetup.connect(server)
         @test read(plc, names) == Any[Int16(1), "ab", 1.5f0]
-        @test server.request_count - n0 == 3              # 0x711, resolve, read
-        # Type and size change
-        MockServer.add_typed_symbol!(server, "MAIN.a", "LINT", -5)
-        MockServer.add_typed_symbol!(server, "MAIN.b", "WSTRING(8)", "Ωmega")
-        MockServer.bump_symbol_version!(server)
-        @test read(plc, names) == Any[Int64(-5), "Ωmega", 1.5f0]
-        # A single handle gone on the server (0x710): only this one is renewed
         write(plc, 0xF006, 0, plc.symcache["main.c"].handle)
-        @test read(plc, names) == Any[Int64(-5), "Ωmega", 1.5f0]
-        # Symbol removed: error for this entry only
+        e = MockSetup.quietcatch(() -> write(plc, ["MAIN.a" => 3, "MAIN.c" => 2]))
+        @test MockSetup.isprogramchange(e) && occursin("MAIN.c", e.context)
+        @test !isopen(plc)
+        # Symbol removed in a new program, then a new connection: error for this entry only
+        # (the new program also discards the handles the closed connection left behind)
         MockServer.remove_symbol!(server, "MAIN.c")
         MockServer.bump_symbol_version!(server)
+        global plc = MockSetup.connect(server)
         v = read(plc, names; onerror = :return)
-        @test v[1] == -5 && v[2] == "Ωmega" && v[3] isa ADSError && v[3].code == 0x710
-        # Bulk write after a version change
-        MockServer.add_typed_symbol!(server, "MAIN.c", "REAL", 0.0f0)
-        MockServer.bump_symbol_version!(server)
-        write(plc, ["MAIN.a" => 3, "MAIN.c" => 2])
-        @test MockServer.get_value(server, "MAIN.a") == 3
-        @test MockServer.get_value(server, "MAIN.c") == 2.0f0
+        @test v[1] == 3 && v[2] == "ab" && v[3] isa ADSError && v[3].code == 0x710
 
         # 600 symbols: resolving and reading are split
         for i in 1:600
@@ -277,7 +272,7 @@ end
         n0 = server.request_count
         @test read(plc, many) == Any[Int32(i) for i in 1:600]
         @test server.request_count - n0 == 2
-        @test MockServer.handle_count(server) == 602    # a (new), c, 600; b still has its old handle in the cache
+        @test MockServer.handle_count(server) == 602    # a, b, 600
         close(plc)
         @test MockServer.handle_count(server) == 0
     finally
@@ -336,11 +331,11 @@ end
 
     plc = MockSetup.connect(server)
     try
-        # The first access builds the cache: 1× resolve (sum ReadWrite), 1× data type query
-        # for ST_Motor (the mock has none: raw bytes), 1× read
+        # The first access builds the cache: 1× symbol version, 1× resolve (sum ReadWrite),
+        # 1× data type query for ST_Motor (the mock has none: raw bytes), 1× read
         n0 = server.request_count
         v = read(plc, names)
-        @test server.request_count - n0 == 3
+        @test server.request_count - n0 == 4
         @test v == expected
         @test all(typeof(v[i]) === typeof(expected[i]) for i in 1:30)
         # Cycles with values changed in between: exactly ONE frame each
@@ -397,22 +392,6 @@ end
         vals = Vector{Any}(undef, 30)
         @test read!(SymbolGroup(plc, names), vals) === vals && vals == expected
 
-        # New PLC program: SymbolGroup rebuilds transparently
-        MockServer.bump_symbol_version!(server)
-        n0 = server.request_count
-        @test collect(values(read(g))) == expected
-        @test server.request_count - n0 == 4               # 0x711, resolve, ST_Motor, read
-        n0 = server.request_count
-        @test collect(values(read(g))) == expected
-        @test server.request_count - n0 == 1
-
-        # Version change detected via another path: the group re-resolves from the cache only
-        MockServer.bump_symbol_version!(server)
-        @test read(plc, "GVL.nDint") === Int32(5)          # discards the cache (symgen increases)
-        n0 = server.request_count
-        @test collect(values(read(g))) == expected
-        @test server.request_count - n0 == 4               # read (29× 0x711), resolve, ST_Motor, read
-
         # Concurrent bulk reads from several tasks
         n0 = server.request_count
         tasks = [Threads.@spawn begin
@@ -425,6 +404,11 @@ end
                  end for _ in 1:8]
         @test all(fetch.(tasks))
         @test server.request_count - n0 == 8 * 20 * 2
+
+        # New PLC program: the group's read closes the connection
+        MockServer.bump_symbol_version!(server)
+        @test MockSetup.isprogramchange(MockSetup.quietcatch(() -> read(g)))
+        @test MockSetup.isprogramchange(MockSetup.catcherr(() -> read(plc, names)))
     finally
         close(plc)
         close(server)

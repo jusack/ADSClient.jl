@@ -270,10 +270,9 @@ function _sum_read_values(plc::ADSConnection, entries, idx::Vector{Int})
     end
 end
 
-# Core of the bulk read: fills `out` with values or ADSError. Entries with a stale code
-# are discarded, resolved again (replaced in `entries`) and read once more. An entry whose
-# type or data the client cannot decode becomes an error of this entry only
-# (`ADSError(0x706)`, see `_entry_data_error`).
+# Core of the bulk read: fills `out` with values or ADSError. A stale code of an entry
+# closes the connection (program change). An entry whose type or data the client cannot
+# decode becomes an error of this entry only (`ADSError(0x706)`, see `_entry_data_error`).
 function _bulk_read!(out::AbstractVector, plc::ADSConnection, names::Vector{String},
                      entries::Vector{Union{_SymEntry,ADSError}})
     # Do not even read entries without a usable type description.
@@ -288,37 +287,25 @@ function _bulk_read!(out::AbstractVector, plc::ADSConnection, names::Vector{Stri
         return true
     end
     todo = Int[i for i in eachindex(names) if readable!(i, entries[i])]
-    for attempt in 1:2
-        isempty(todo) && break
-        res = _sum_read_values(plc, entries, todo)
-        stale = Int[]
-        codes = UInt32[]
-        for (j, i) in enumerate(todo)
-            r = res[j]
-            e = entries[i]::_SymEntry
-            if r.result == 0
-                out[i] = try
-                    decode(e.ptype::PLCType, r.data; encoding = plc.string_encoding)
-                catch err
-                    _is_decode_error(err) || rethrow()
-                    _entry_data_error("read $(names[i])", err)
-                end
-            elseif attempt == 1 && _isstale(r.result)
-                push!(stale, i)
-                push!(codes, r.result)
-            else
-                out[i] = ADSError(r.result, "read $(names[i])")
+    isempty(todo) && return out
+    res = _sum_read_values(plc, entries, todo)
+    for (j, i) in enumerate(todo)
+        r = res[j]
+        _isstale(r.result) && throw(_program_changed!(plc, "read ($(length(todo)) symbols)",
+                                                      _stale_detail(names[i], r.result)))
+    end
+    for (j, i) in enumerate(todo)
+        r = res[j]
+        e = entries[i]::_SymEntry
+        if r.result == 0
+            out[i] = try
+                decode(e.ptype::PLCType, r.data; encoding = plc.string_encoding)
+            catch err
+                _is_decode_error(err) || rethrow()
+                _entry_data_error("read $(names[i])", err)
             end
-        end
-        isempty(stale) && break
-        for (i, c) in zip(stale, codes)
-            _invalidate!(plc, _symkey(names[i]), entries[i]::_SymEntry, c)
-        end
-        fresh = _resolve!(plc, names[stale])
-        empty!(todo)
-        for (k, i) in enumerate(stale)
-            entries[i] = fresh[k]
-            readable!(i, fresh[k]) && push!(todo, i)
+        else
+            out[i] = ADSError(r.result, "read $(names[i])")
         end
     end
     return out
@@ -333,7 +320,8 @@ Reads several PLC variables with one sum command (types from the symbol informat
 for `read(plc, name)`). Missing handles and symbol information are fetched in bulk on the
 first call and cached; after that it is exactly ONE round trip per call, as long as
 everything fits into one sum command (500 entries, [`SUM_MAX_BYTES`](@ref)).
-Stale handles (0x711, 0x710, 0x70C) are renewed transparently.
+A handle that the PLC no longer knows (0x711, 0x710, 0x70C) closes the connection (see
+[`ADSConnection`](@ref), "Program changes").
 
 Errors of individual entries (including undecodable data, see [`ADSBulkError`](@ref)):
 with `onerror = :throw` an `ADSBulkError` with all failed names, with
@@ -386,52 +374,28 @@ function Base.write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractS
         for i in eachindex(ns)
             entries[i] isa ADSError ? (out[i] = entries[i]) : push!(todo, i)
         end
-        for attempt in 1:2
-            isempty(todo) && break
+        if !isempty(todo)
+            # Conversion errors are reported before sending: nothing is written.
             reqs = Tuple{UInt32,UInt32,Vector{UInt8}}[]
-            sent = Int[]
             for i in todo
                 e = entries[i]::_SymEntry
-                data = try
-                    encode(_write_ptype(e, vals[i]), vals[i]; encoding = plc.string_encoding)
-                catch err
-                    # First pass: report before sending, nothing is written.
-                    # In the second pass (type changed after a program change) other entries
-                    # have already been written: error of this entry only.
-                    (attempt == 2 && _is_decode_error(err)) || rethrow()
-                    out[i] = _entry_data_error("write $(ns[i])", err)
-                    continue
-                end
+                data = encode(_write_ptype(e, vals[i]), vals[i]; encoding = plc.string_encoding)
                 push!(reqs, (ADSIGRP_SYM_VALBYHND, e.handle, data))
-                push!(sent, i)
             end
-            todo = sent
-            isempty(todo) && break
             ctx = "write ($(length(todo)) symbols)"
             res = try
                 _sum_write(plc, reqs, ctx; conngen = _common_conngen(entries, todo, ctx))
             catch err
                 (err isa ADSError && _isstale(err.code)) || rethrow()
-                SumResult[(result = err.code, data = UInt8[]) for _ in todo]
+                throw(_program_changed!(plc, ctx, _stale_detail(ns[todo[1]], err.code)))
             end
-            stale = Int[]
             for (j, i) in enumerate(todo)
                 r = res[j].result
-                if r == 0
-                    out[i] = nothing
-                elseif attempt == 1 && _isstale(r)
-                    _invalidate!(plc, _symkey(ns[i]), entries[i]::_SymEntry, r)
-                    push!(stale, i)
-                else
-                    out[i] = ADSError(r, "write $(ns[i])")
-                end
+                _isstale(r) && throw(_program_changed!(plc, ctx, _stale_detail(ns[i], r)))
             end
-            isempty(stale) && break
-            fresh = _resolve!(plc, ns[stale])
-            empty!(todo)
-            for (k, i) in enumerate(stale)
-                entries[i] = fresh[k]
-                fresh[k] isa ADSError ? (out[i] = fresh[k]) : push!(todo, i)
+            for (j, i) in enumerate(todo)
+                r = res[j].result
+                out[i] = r == 0 ? nothing : ADSError(r, "write $(ns[i])")
             end
         end
     end
@@ -450,10 +414,10 @@ and symbol information (in bulk) and throws an [`ADSBulkError`](@ref) for unknow
 
 `read(group)` reads all values with exactly one sum read (without name resolution or
 cache accesses) and returns a `Vector{Any}` or, for the named form, a
-`NamedTuple`. `read!(group, values)` fills an existing vector. Stale handles
-(e.g. after a new PLC program, 0x711) are renewed transparently, as are handles after a
-reconnect (see [`ADSConnection`](@ref)); a cycle during which the connection drops
-throws the connection error and is not repeated. Several tasks may read the same group;
+`NamedTuple`. `read!(group, values)` fills an existing vector. Handles are renewed
+transparently after a reconnect (see [`ADSConnection`](@ref)); a cycle during which the
+connection drops throws the connection error and is not repeated. A changed PLC program
+closes the connection (see [`ADSConnection`](@ref), "Program changes"). Several tasks may read the same group;
 their calls run one after another.
 """
 mutable struct SymbolGroup{K}             # K: `nothing` or tuple of field names
@@ -518,7 +482,7 @@ function Base.read!(g::SymbolGroup, values::AbstractVector)
         _ensure_connected(g.plc, "read (SymbolGroup)")
         gen = @lock g.plc.lock g.plc.symgen
         if gen != g.gen
-            # Program change detected elsewhere: fetch entries again from the cache.
+            # Reconnected since the last read: fetch the handles of the new connection.
             g.entries = _resolve!(g.plc, g.names)
             g.gen = gen
         end

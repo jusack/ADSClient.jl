@@ -112,11 +112,12 @@ other characters use `BECKHOFF_ADS_PSK_HEX`.
 | `BECKHOFF_ADS_NOTIFY_MODE` | `onchange` | step 3: `onchange` or `cyclic` |
 | `BECKHOFF_ADS_NOTIFY_CYCLE_MS` | 100 | step 3: cycle time of the notification in ms |
 
-**Local NetId.** Use the AMS NetId of the test machine as TwinCAT knows it (tray icon or
-XAE: SYSTEM > Routes > NetId Management), because the PLC's route for this machine was
-created for it. TwinCAT on this machine may already hold its own Secure ADS connection to
-the PLC with the same NetId; if steps 2 or 3 fail after a successful step 1, repeat them
-with XAE closed and note the difference (see the results template).
+**Local NetId.** With a pre-shared key the PLC needs no route for this machine, and
+`BECKHOFF_ADS_LOCAL_NETID` can be any NetId. It must differ from the NetId of TwinCAT/XAE
+on this machine (tray icon or XAE: SYSTEM > Routes > NetId Management): if both use the
+same NetId, XAE can no longer connect to the PLC until the PLC's TwinCAT runtime is
+restarted. The default, the local IPv4 address plus `.1.1`, is usually that NetId, so set
+the variable, e.g. to the local address plus `.1.2`.
 
 Remove the secrets when done (or close the window):
 

@@ -14,13 +14,15 @@ const SYMINFO_BULK_READLEN = 2048
 "Timeout in seconds for releasing the handles in `close`."
 const CLOSE_RELEASE_TIMEOUT = 1.0
 
-# Error codes for which a cached handle (or the symbol info) is considered stale:
-# 0x711 symbol version invalid (PLC program reloaded; discard all handles),
-# 0x710 symbol not found and 0x70C not found (handle unknown; discard only this
-# entry). After discarding, the access is repeated exactly once.
+# Error codes of an access through a cached handle that mean the PLC no longer knows the
+# handle: 0x711 symbol version invalid (PLC program reloaded), 0x710 symbol not found and
+# 0x70C not found. Such an access closes the connection (see `_program_changed!`).
 # Unverified on hardware: which code TwinCAT reports for an invalid handle.
 const _STALE_CODES = (0x0711, 0x0710, 0x070C)
 _isstale(code::Integer) = code in _STALE_CODES
+
+_stale_detail(name::AbstractString, code::Integer) =
+    string("access to ", name, " through its handle reported 0x", string(code; base = 16, pad = 4))
 
 # Errors attributable to a single symbol (device errors 0x700–0x73F).
 # Everything else (connection, timeout, router) affects the whole request.
@@ -194,6 +196,7 @@ function _resolve!(plc::ADSConnection, names::Vector{String}; handles::Bool = tr
         end
     end
     isempty(fnames) && return out
+    _check_symversion!(plc, gen, "resolve symbols")
     infos, hnds = length(fnames) == 1 ?
         (r = _fetch_one(plc, fnames[1], finfo[1], fhnd[1]; conngen = gen); (Any[r[1]], Any[r[2]])) :
         _fetch_many(plc, fnames, finfo, fhnd; conngen = gen)
@@ -253,29 +256,6 @@ function _symentry(plc::ADSConnection, name::AbstractString; handle::Bool = true
     return r::_SymEntry
 end
 
-# After an error with code `code`, discards entry `e` unless another task has already
-# replaced it. On 0x711 (new PLC program) additionally discards all entries without a
-# handle (their info may be stale), empties the data type cache and increments `symgen`;
-# entries with a handle remain until they report a stale error themselves. Clearing the
-# whole cache would lose handles that another task has already validly obtained after the
-# program change.
-# The discarded handle is not released (it is considered invalid; releasing it could hit
-# a newly assigned identical number after a program change).
-# Unverified on hardware: whether TwinCAT cleans up old handles itself after 0x711.
-function _invalidate!(plc::ADSConnection, key::String, e::_SymEntry, code::Integer)
-    lock(plc.lock) do
-        cur = get(plc.symcache, key, nothing)
-        cur == e || return nothing
-        delete!(plc.symcache, key)
-        if code == 0x0711
-            filter!(kv -> last(kv).hashandle, plc.symcache)
-            empty!(plc.dtcache)
-            plc.symgen += 1
-        end
-        return nothing
-    end
-end
-
 # Releases handles: one via Write, several via sum Write to ADSIGRP_SYM_RELEASEHND.
 # A connection that is gone has taken its handles with it, so a connection error is not a
 # failure here; every other error is thrown, including the result of a single release.
@@ -297,17 +277,15 @@ function _release_handles(plc::ADSConnection, hs::Vector{UInt32}; kw...)
     return nothing
 end
 
-# Runs `f(entry)`; on a stale code the entry is discarded, fetched again and `f` is
-# repeated exactly once.
+# Runs `f(entry)`; a stale code closes the connection (program change).
 function _with_symbol(f, plc::ADSConnection, name::AbstractString)
     e = _symentry(plc, name)
     try
         return f(e)
     catch err
         (err isa ADSError && _isstale(err.code)) || rethrow()
-        _invalidate!(plc, _symkey(name), e, err.code)
+        throw(_program_changed!(plc, err.context, _stale_detail(name, err.code)))
     end
-    return f(_symentry(plc, name))
 end
 
 # ---------------------------------------------------------------------------
@@ -318,8 +296,8 @@ end
     symbolinfo(plc, name) -> SymbolInfo
 
 Symbol information of the variable `name` (e.g. `"MAIN.nCount"`; case-insensitive)
-via `ADSIGRP_SYM_INFOBYNAMEEX`. The result is cached in the connection and fetched
-again only after an access has reported a stale error (e.g. 0x711). Unknown symbol:
+via `ADSIGRP_SYM_INFOBYNAMEEX`. The result is cached in the connection until it
+reconnects or is closed. Unknown symbol:
 `ADSError(0x710)` (see `isnotfound`).
 """
 symbolinfo(plc::ADSConnection, name::AbstractString) = _symentry(plc, name; handle = false).info
@@ -380,9 +358,9 @@ a 2D array of REAL, `juliatype(pt)` for a struct with type description `pt`, …
 (bytes are reinterpreted), `Vector{UInt8}` always returns the raw bytes. Otherwise
 `ArgumentError`.
 
-If the PLC has reloaded the program (0x711) or the handle is unknown (0x710,
-0x70C), the handle and symbol information are fetched again and the access is repeated
-once; if it fails again, the error is passed on.
+If the PLC no longer knows the handle (0x711 after a program change, 0x710, 0x70C),
+the connection is closed and the call throws an `ADSError(0x711)` (see
+[`ADSConnection`](@ref), "Program changes").
 """
 Base.read(plc::ADSConnection, name::AbstractString) =
     _with_symbol(e -> _read_entry(plc, e, _ptype(e), name), plc, name)

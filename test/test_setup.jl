@@ -5,6 +5,7 @@
 
     using Sockets
     using Dates
+    using Logging
     using BeckhoffADS
     using BeckhoffADS: AMS_TCP_HEADER_SIZE, decode_tcp_header, decode_frame, encode_frame,
                        AMS_REQUEST
@@ -64,6 +65,13 @@
 
     "`true` if all `tasks` finish within `secs` seconds (otherwise `false`, without hanging)."
     alldone(tasks, secs) = timedwait(() -> all(istaskdone, tasks), secs; pollint = 0.01) === :ok
+
+    "Error that reports a program change (the connection closes itself)."
+    isprogramchange(e) = e isa ADSError && e.code == 0x711 && !BeckhoffADS.isdisconnected(e) &&
+                         occursin("PLC program has changed", e.context)
+
+    "Result of `f()` or the exception it throws, with log messages discarded."
+    quietcatch(f) = with_logger(() -> catcherr(f), NullLogger())
 
     "Connection or timeout error (the errors allowed during disruptions)."
     isconnerror(e) = e isa ADSError && (BeckhoffADS.isdisconnected(e) || BeckhoffADS.istimeout(e))

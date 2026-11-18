@@ -37,6 +37,25 @@ Tested against TwinCAT 3.1.4026 for connecting, reading, writing and reconnectin
 The connection caches symbol information and handles for access by name
 (see [`symbolinfo`](@ref), [`ADSSymbol`](@ref)); `close` releases the handles.
 
+# Program changes
+
+Changing the PLC program (online change, download) while connected is not supported.
+When the connection notices that the program has changed, it closes itself (without
+releasing the handles, which belong to the old program) and the call throws an
+`ADSError(0x711)`. Every later access and every open subscription ends with the same
+error, which is not an `isdisconnected` error: open a new connection to continue. The
+connection notices a change when
+
+- an access through a cached handle fails with 0x711, 0x710 or 0x70C;
+- the symbol version (`ADSIGRP_SYM_VERSION`), read on the first access by name after
+  connecting and after every reconnect, differs from the version read first;
+- while subscriptions by symbol name are open, a notification on the symbol version
+  reports a different version.
+
+Accesses by IndexGroup/IndexOffset do not check for program changes. Unverified on
+hardware: that TwinCAT keeps the symbol version across a restart of the controller
+without a program change (otherwise such a restart also closes the connection).
+
 # Reconnect (`reconnect = true`)
 
 All accesses (`state`, `deviceinfo`, `setstate!`, raw access, access by name,
@@ -101,8 +120,14 @@ mutable struct ADSConnection
     # Data type information: normalized type name -> entry; emptied whenever `symgen`
     # is incremented.
     const dtcache::Dict{String,DataTypeInfo}
-    # Incremented on every detected program change (0x711), every reconnect and on close.
+    # Incremented on every reconnect and on close.
     symgen::Int
+    # PLC symbol version (ADSIGRP_SYM_VERSION) read first by this connection (-1: not yet),
+    # and the connection number on which it was last confirmed (0: none).
+    symversion::Int
+    symvergen::Int
+    # The error that closed the connection when the PLC program changed, or `nothing`.
+    closereason::Union{Nothing,ADSError}
     # Reconnect
     const factory::Union{Nothing,Function}   # (cancel::Union{Nothing,_ConnectCancel}) -> Transport
     const auto_reconnect::Bool
@@ -134,7 +159,7 @@ mutable struct ADSConnection
         lk = ReentrantLock()
         plc = new(transport, target, lk, Threads.Condition(lk), _seconds(timeout), false,
                   _check_encoding(string_encoding), Dict{String,_SymEntry}(),
-                  Dict{String,DataTypeInfo}(), 0,
+                  Dict{String,DataTypeInfo}(), 0, -1, 0, nothing,
                   factory, reconnect, _seconds0(reconnect_delay),
                   _check_after_timeouts(reconnect_after_timeouts),
                   1, false, nothing, -Inf, nothing, 0, 0, _Notifications())
@@ -215,7 +240,8 @@ deleted and all cached symbol handles released with a short timeout (no network
 access if already disconnected). If the device rejects the release or does not answer,
 `close` logs a warning and closes the connection anyway. A running connection attempt is
 aborted; `close` returns only once it has finished. Afterwards it never reconnects, and
-all accesses throw `ADSError(0x748)`.
+all accesses throw `ADSError(0x748)` (`ADSError(0x711)` if a program change closed the
+connection, see [`ADSConnection`](@ref)).
 """
 function Base.close(plc::ADSConnection)
     handles, wasclosed, secs, t, gen, cancel = lock(plc.lock) do
@@ -329,6 +355,56 @@ end
 
 _closed_conn_error(context) = ADSError(_CONN_LOST, _ctx(context, "connection closed"))
 
+# Code of the error that reports a program change (ADSERR_DEVICE_SYMBOLVERSIONINVALID).
+const _PROGRAM_CHANGED = UInt32(0x0711)
+
+# Error for an access to a closed connection (call under plc.lock): the program change
+# error if a program change closed it, otherwise `_closed_conn_error`.
+function _closed_error(plc::ADSConnection, context)
+    r = plc.closereason
+    r === nothing && return _closed_conn_error(context)
+    return ADSError(r.code, _ctx(context, r.context))
+end
+
+# The PLC program has changed: symbol handles, symbol information and memory locations of
+# this connection may no longer be valid. Closes the connection (without releasing the
+# handles, which belong to the old program) and returns the error, which also ends all
+# subscriptions and every later access. The error is not an `isdisconnected` error.
+function _program_changed!(plc::ADSConnection, context::AbstractString, detail::AbstractString)
+    msg = "the PLC program has changed ($detail); the connection was closed, open a new one"
+    err = ADSError(_PROGRAM_CHANGED, _ctx(context, msg))
+    isfirst = lock(plc.lock) do
+        plc.closed && return false
+        plc.closereason = err
+        empty!(plc.symcache)
+        return true
+    end
+    if isfirst
+        @error "BeckhoffADS: the PLC program of $(plc.target) has changed ($detail); connection closed"
+        close(plc)
+        return err
+    end
+    return lock(() -> _closed_error(plc, context), plc.lock)
+end
+
+# Reads the PLC's symbol version on connection `gen` once per connection and compares it
+# with the version seen first; a different version means that the PLC program has
+# changed (also while the connection was lost) and closes the connection.
+function _check_symversion!(plc::ADSConnection, gen::Int, context::AbstractString)
+    (@lock plc.lock plc.symvergen) == gen && return nothing
+    v = Int(first(_read_raw(plc, ADSIGRP_SYM_VERSION, 0, 1, context; conngen = gen)))
+    old = lock(plc.lock) do
+        o = plc.symversion
+        if o < 0 || o == v
+            plc.symversion = v
+            gen == plc.conngen && (plc.symvergen = gen)
+        end
+        o
+    end
+    old >= 0 && old != v && throw(_program_changed!(plc, context, "symbol version $old -> $v"))
+    return nothing
+end
+
 # Error of a failed connection attempt as an `isdisconnected` error.
 function _as_disconnected(err, context)
     if err isa ADSError && isdisconnected(err)
@@ -366,7 +442,7 @@ function _acquire!(plc::ADSConnection, context::AbstractString;
     try
         waited = false
         while true
-            (check_closed || force) && plc.closed && throw(_closed_conn_error(context))
+            (check_closed || force) && plc.closed && throw(_closed_error(plc, context))
             t = plc.transport
             if conngen !== nothing
                 conngen == plc.conngen || throw(ADSError(_CONN_LOST, _ctx(context,

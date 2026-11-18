@@ -206,8 +206,8 @@ const ERROR_HINTS = Dict{UInt32,String}(
               "on the controller and the target NetId.",
     0x0710 => "Check the symbol name, including its prefix (e.g. \"MAIN.x\" or " *
               "\"GVL.x\"); the symbol must exist in the loaded PLC project.",
-    0x0711 => "The symbol table has changed (e.g. online change or new download): " *
-              "release the handles and request them again.",
+    0x0711 => "The PLC program has changed (e.g. online change or new download). " *
+              "BeckhoffADS closes the connection in this case: open a new connection.",
     0x0748 => "The TCP connection to the target system no longer exists (disconnected or " *
               "closed): establish a new connection.",
     0x0714 => "The notification handle is no longer valid (e.g. after an online change or " *
