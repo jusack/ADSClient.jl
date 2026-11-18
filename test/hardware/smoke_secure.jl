@@ -27,7 +27,6 @@
 # reports the delay between the PLC's timestamp and the arrival here (this includes the
 # clock offset between the PLC and this machine), then forces a reconnect and waits for
 # the subscription to deliver again, then closes it.
-# Unverified on hardware: everything the notification step checks.
 
 using BeckhoffADS
 

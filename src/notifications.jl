@@ -219,8 +219,9 @@ The first registration happens in `subscribe` itself, which throws its errors.
 TwinCAT limits the number of notifications per connection and recommends using them
 sparingly; the limit depends on the TwinCAT version (see Beckhoff Infosys). This package
 enforces no limit; a registration beyond the device's limit fails with its error.
-Unverified on hardware: notifications as a whole, in particular the initial sample, the
-symbol version watch, and the behavior across a program download.
+Tested against TwinCAT 3.1.4026 over Secure ADS: on-change and cyclic delivery, the
+initial sample, and registration again after a reconnect. Unverified on hardware: the
+symbol version watch and the behavior across a program download.
 """
 function subscribe end
 

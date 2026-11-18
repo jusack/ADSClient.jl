@@ -5,8 +5,9 @@ for communicating with remote TwinCAT 3 controllers. No binary dependencies;
 runs wherever Julia runs.
 
 > **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
-> name and sum reads have been tested against TwinCAT 3.1.4026; everything else has only
-> been tested against a mock server and is **unverified on hardware**.
+> name, sum reads and notifications have been tested against TwinCAT 3.1.4026;
+> everything else has only been tested against a mock server and is **unverified on
+> hardware**.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
@@ -89,7 +90,9 @@ PLC program, subscriptions are registered again automatically; a subscription th
 longer be registered (e.g. the symbol was removed) ends with an error that is logged and
 thrown when iterating. Details in the docstring of `subscribe`.
 
-Status: tested against the mock server only; **unverified on hardware**.
+Status: on-change and cyclic delivery and registration again after a reconnect have
+been tested against TwinCAT 3.1.4026 over Secure ADS. The symbol version watch and the
+behavior across a program download are **unverified on hardware**.
 
 ## Secure ADS (pre-shared key)
 
@@ -132,8 +135,8 @@ Still open:
 
 - Reference tests against Beckhoff's C library (client and mock server share
   the same protocol code and author).
-- Acceptance testing on hardware against a TwinCAT 3 controller beyond the Secure ADS
-  reads listed above. The affected places are marked "unverified on hardware" in the
+- Acceptance testing on hardware against a TwinCAT 3 controller beyond the parts
+  listed as tested above. The affected places are marked "unverified on hardware" in the
   code.
 - Symbol and data type upload, structs, UDP routes.
 - Registering many notifications in one request (sum command 0xF085).
