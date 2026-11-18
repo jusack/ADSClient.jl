@@ -85,14 +85,16 @@ Values are decoded like `read(plc, name)`; `subscribe(plc, group, offset, n)` de
 bytes. Timestamps are the controller's sample time in UTC (`DateTime`, millisecond
 resolution; `timestamp = UInt64` gives the raw FILETIME). Each subscription buffers up to
 `buffer` samples; if its consumer falls behind, further samples are dropped, counted
-(`BeckhoffADS.dropped_samples(sub)`) and reported in the log. After a reconnect or a new
-PLC program, subscriptions are registered again automatically; a subscription that can no
-longer be registered (e.g. the symbol was removed) ends with an error that is logged and
-thrown when iterating. Details in the docstring of `subscribe`.
+(`BeckhoffADS.dropped_samples(sub)`) and reported in the log. After a reconnect,
+subscriptions are registered again automatically; a subscription that can no longer be
+registered ends with an error that is logged and thrown when iterating. Changing the PLC
+program while subscribed is not supported: when the controller's symbol version changes,
+every subscription by symbol name ends with such an error. Details in the docstring of
+`subscribe`.
 
 Status: on-change and cyclic delivery and registration again after a reconnect have
-been tested against TwinCAT 3.1.4026 over Secure ADS. The symbol version watch and the
-behavior across a program download are **unverified on hardware**.
+been tested against TwinCAT 3.1.4026 over Secure ADS. Ending the symbol subscriptions on
+a symbol version change is **unverified on hardware**.
 
 ## Secure ADS (pre-shared key)
 

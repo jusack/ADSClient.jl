@@ -1,6 +1,6 @@
 # Device notifications: `subscribe`, `Subscription` and the per-connection state that routes
-# notification samples to subscriptions and registers them again after a reconnect or a
-# symbol version change.
+# notification samples to subscriptions, registers them again after a reconnect and ends
+# the symbol subscriptions when the symbol version changes.
 #
 # Sources (descriptions in our own words, no code copied):
 # - Request, response and sample layouts, transmission modes: AdsDef.h of Beckhoff/ADS
@@ -9,7 +9,7 @@
 #   NotificationDispatcher.
 # - Addressing a symbol through the IndexGroup/IndexOffset of its symbol information,
 #   watching ADSIGRP_SYM_VERSION with an on-change notification to detect a new PLC
-#   program, and registering all subscriptions again after a reconnect: jisotalo/ads-client
+#   program, and registering subscriptions again after a reconnect: jisotalo/ads-client
 #   (MIT, commit 31b8404).
 #
 # Data flow: the transport's reader task decodes each DeviceNotification (command 8), looks
@@ -122,9 +122,11 @@ mutable struct Subscription{T,TS}
     callback_logged::Int
     last_callback_log::Float64
     task::Union{Nothing,Task}
-    # Under hub.lock: notification handle and the connection number it belongs to (0: none).
+    # Under hub.lock: notification handle and the connection number it belongs to (0: none);
+    # for a symbol subscription the symbol version at its first registration (-1: none yet).
     handle::UInt32
     gen::Int
+    symver::Int
 end
 
 function Subscription{T,TS}(plc::ADSConnection, desc::AbstractString, bysymbol::Bool, resolve,
@@ -134,7 +136,7 @@ function Subscription{T,TS}(plc::ADSConnection, desc::AbstractString, bysymbol::
     return Subscription{T,TS}(plc, String(desc), bysymbol, resolve, mode, cycletime, maxdelay,
                               capacity, callback, lk, Threads.Condition(lk),
                               Tuple{UInt64,Vector{UInt8},Any}[], nothing, true, nothing,
-                              0, 0, 0, -Inf, 0, 0, -Inf, nothing, UInt32(0), 0)
+                              0, 0, 0, -Inf, 0, 0, -Inf, nothing, UInt32(0), 0, -1)
 end
 
 # ---------------------------------------------------------------------------
@@ -204,15 +206,19 @@ open subscriptions are registered again on the new connection; by symbol name, t
 information is fetched again first. While subscriptions are open, the connection
 reconnects by itself (with `reconnect = true`, honoring `reconnect_delay`) when it is
 lost, also if no other call is made; samples during the interruption are lost. Losing and
-restoring the connection is logged. The connection watches the PLC's symbol version
-(`ADSIGRP_SYM_VERSION`) while symbol subscriptions are open; when it changes (new PLC
-program), the symbol subscriptions are deleted and registered again with fresh symbol
-information.
+restoring the connection is logged.
 
-If registering again fails with an error other than a connection error or timeout (for
-example the symbol no longer exists, or its type no longer matches `T`), the subscription
-ends: the error is logged, [`subscription_error`](@ref) returns it, `isopen(sub)` is
-`false`, and iterating throws it. Connection errors and timeouts are retried.
+Changing the PLC program while subscribed is not supported. The connection watches the
+PLC's symbol version (`ADSIGRP_SYM_VERSION`) while symbol subscriptions are open; when it
+has changed (new PLC program, also one loaded while the connection was lost), every
+subscription by symbol name ends with an error as described below, because the memory
+location it covers may have moved. Subscriptions by IndexGroup/IndexOffset are not
+affected.
+
+If registering again fails with an error other than a connection error or timeout, the
+subscription ends: the error is logged, [`subscription_error`](@ref) returns it,
+`isopen(sub)` is `false`, and iterating throws it. Connection errors and timeouts are
+retried.
 
 The first registration happens in `subscribe` itself, which throws its errors.
 
@@ -221,7 +227,7 @@ sparingly; the limit depends on the TwinCAT version (see Beckhoff Infosys). This
 enforces no limit; a registration beyond the device's limit fails with its error.
 Tested against TwinCAT 3.1.4026 over Secure ADS: on-change and cyclic delivery, the
 initial sample, and registration again after a reconnect. Unverified on hardware: the
-symbol version watch and the behavior across a program download.
+symbol version watch.
 """
 function subscribe end
 
@@ -517,6 +523,10 @@ end
 function _register!(plc::ADSConnection, hub::_Notifications, sub::Subscription, gen::Int)
     @lock(hub.lock, sub.gen) == gen && return true
     isopen(sub) || return false
+    if sub.bysymbol
+        old, cur = @lock hub.lock (sub.symver, hub.version)
+        old >= 0 && old != cur && throw(_symversion_error(sub, old, cur))
+    end
     group, offset, n, dec = sub.resolve(plc, gen)
     payload = encode_add_notification_request(group, offset, n, sub.mode, sub.maxdelay,
                                               sub.cycletime)
@@ -528,10 +538,16 @@ function _register!(plc::ADSConnection, hub::_Notifications, sub::Subscription, 
         hub.active[handle] = sub
         sub.handle = handle
         sub.gen = gen
+        sub.bysymbol && sub.symver < 0 && (sub.symver = hub.version)
         return true
     end
     return h !== nothing
 end
+
+_symversion_error(sub::Subscription, old::Int, new::Int) =
+    ErrorException("subscription $(sub.desc): the PLC's symbol version changed from $old " *
+                   "to $new (new PLC program); subscriptions by symbol name do not follow " *
+                   "program changes, subscribe again")
 
 # Registers the on-change watch on the symbol version on connection `gen`. The version is
 # read first, so a change between reading the symbol information of the subscriptions
@@ -831,7 +847,7 @@ end
 function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{Any}, gen::Int)
     @lock hub.lock _switch_gen!(hub, gen)
     symsubs = filter(s -> s.bysymbol, subs)
-    # New PLC program: the symbol subscriptions point to old memory locations.
+    # New PLC program: the symbol subscriptions may point to old memory locations.
     changed = lock(hub.lock) do
         c = hub.verchanged && hub.vergen == gen
         hub.verchanged = false
@@ -843,22 +859,8 @@ function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{An
             plc.symgen += 1
         end
         for s in symsubs
-            h, g = lock(hub.lock) do
-                h, g = s.handle, s.gen
-                if g == gen
-                    delete!(hub.active, h)
-                    s.gen = 0
-                end
-                h, g
-            end
-            g == gen || continue
-            try
-                _delete_notification(plc, h, gen, "subscription $(s.desc): delete after symbol version change")
-            catch e
-                # TwinCAT may already have removed notifications on the old program's
-                # memory; the subscription is registered again either way.
-                (e isa ADSError && 0x0700 <= e.code < 0x0740) || rethrow()
-            end
+            old, cur = @lock hub.lock (s.symver, hub.version)
+            old >= 0 && old != cur && _fail!(s, _symversion_error(s, old, cur))
         end
     end
     if !isempty(symsubs) && hub.vergen != gen
