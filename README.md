@@ -4,6 +4,8 @@ Native Julia implementation of the ADS protocol (Automation Device Specification
 for communicating with remote TwinCAT 3 controllers. No binary dependencies;
 runs wherever Julia runs.
 
+**Documentation:** <https://jusack.github.io/BeckhoffADS.jl/dev/>
+
 > **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
 > name, sum reads, reading and writing structs, and notifications have been tested
 > against TwinCAT 3.1.4026; everything else has only been tested against a mock
@@ -190,7 +192,15 @@ julia --project -e "using Pkg; Pkg.test()"
 ```
 
 The tests are written as `@testitem` (TestItemRunner.jl) and can also be run
-individually from VS Code.
+individually from VS Code. They run against a mock server; a smoke test against a real
+controller is in [`test/hardware`](test/hardware/README.md).
+
+The documentation is built with Documenter.jl and DocumenterVitepress.jl:
+
+```bash
+julia --project=docs -e "using Pkg; Pkg.instantiate()"
+julia --project=docs docs/make.jl
+```
 
 ## License
 
