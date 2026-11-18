@@ -227,8 +227,9 @@ end
     try
         n0 = server.request_count
         @test read(plc, "MAIN.nInt") === Int16(1)
-        @test server.request_count - n0 == 3            # info, handle, value
+        @test server.request_count - n0 == 4            # symbol version, info, handle, value
         fr = MockServer.received_frames(server)
+        @test group_of(fr[end-3]) == 0xF008
         @test group_of(fr[end-2]) == 0xF009 && group_of(fr[end-1]) == 0xF003
         @test group_of(fr[end]) == 0xF005
         n1 = server.request_count
@@ -257,46 +258,71 @@ end
     end
 end
 
-@testitem "Symbols: symbol version changed, type changed, handle invalid" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: isnotfound
+@testitem "Symbols: a program change closes the connection" tags = [:integration] setup = [MockSetup] begin
+    using BeckhoffADS: isdisconnected
+    using Logging
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.n", "INT", 11)
     MockServer.add_typed_symbol!(server, "MAIN.s", "STRING(5)", "ab")
+    caught(f) = with_logger(NullLogger()) do
+        try
+            f()
+            nothing
+        catch e
+            e
+        end
+    end
+    isprogramchange(e) = e isa ADSError && e.code == 0x711 && !isdisconnected(e) &&
+                         occursin("PLC program has changed", e.context)
+    # New program: the access through the old handle reports 0x711
     plc = MockSetup.connect(server)
     try
         @test read(plc, "MAIN.n") === Int16(11)
-        @test read(plc, "MAIN.s") == "ab"
-        # New program, same types: transparent
         MockServer.bump_symbol_version!(server)
         n0 = server.request_count
+        logger = Test.TestLogger()
+        e = with_logger(logger) do
+            try read(plc, "MAIN.n") catch ex ex end
+        end
+        @test isprogramchange(e) && occursin("0x0711", e.context)
+        @test only(logger.logs).level == Logging.Error
+        @test server.request_count - n0 == 1           # no new handle, no release
+        @test !isopen(plc) && isempty(plc.symcache)
+        @test isprogramchange(caught(() -> read(plc, "MAIN.s")))
+        @test isprogramchange(caught(() -> write(plc, "MAIN.s", "x")))
+        @test isprogramchange(caught(() -> state(plc)))
+        close(plc)                                     # idempotent
+        @test isprogramchange(caught(() -> read(plc, "MAIN.s")))
+    finally
+        close(plc)
+    end
+    # Handle unknown to the device (0x710)
+    plc = MockSetup.connect(server)
+    try
         @test read(plc, "MAIN.n") === Int16(11)
-        @test server.request_count - n0 == 4             # 0x711, info, handle, value
-        @test plc.symgen >= 1
-        # New program with a different type and size
-        MockServer.add_typed_symbol!(server, "MAIN.n", "DINT", 123456)
-        MockServer.add_typed_symbol!(server, "MAIN.s", "STRING(20)", "longer text ä€")
+        write(plc, 0xF006, 0, plc.symcache["main.n"].handle)
+        @test isprogramchange(caught(() -> write(plc, "MAIN.n", 1)))
+        @test MockServer.symbol_value(server, "MAIN.n") == UInt8[11, 0]
+    finally
+        close(plc)
+    end
+    # Reconnect without a program change keeps working; a program change while the
+    # connection is lost is noticed on the first access by name afterwards
+    plc = MockSetup.connect(server; reconnect_delay = 0)
+    try
+        @test read(plc, "MAIN.n") === Int16(11)
+        MockServer.disconnect_clients!(server)
+        @test MockSetup.waitfor(() -> !isconnected(plc))
+        @test read(plc, "MAIN.n") === Int16(11)
+        MockServer.stop!(server)
+        @test MockSetup.waitfor(() -> !isconnected(plc))
+        MockServer.add_typed_symbol!(server, "MAIN.n", "DINT", 5)
         MockServer.bump_symbol_version!(server)
-        @test read(plc, "MAIN.n") === Int32(123456)
-        @test read(plc, "MAIN.s", String) == "longer text ä€"
-        @test symbolinfo(plc, "MAIN.n").typename == "DINT"
-        @test_throws ArgumentError read(plc, "MAIN.n", Int16)
-        # Write after a version change
-        MockServer.bump_symbol_version!(server)
-        write(plc, "MAIN.n", -1)
-        @test MockServer.symbol_value(server, "MAIN.n") == fill(0xff, 4)
-        # Handle gone on the server (0x710): fetch again, repeat once
-        h = plc.symcache["main.n"].handle
-        write(plc, 0xF006, 0, h)
-        @test read(plc, "MAIN.n") === Int32(-1)
-        @test plc.symcache["main.n"].handle != h
-        # Symbol removed: 0x710 after the retry
-        MockServer.remove_symbol!(server, "MAIN.n")
-        MockServer.bump_symbol_version!(server)
-        e = try read(plc, "MAIN.n") catch ex ex end
-        @test e isa ADSError && isnotfound(e)
-        @test read(plc, "MAIN.s") == "longer text ä€"
-        @test MockServer.handle_count(server) == 1
+        MockServer.restart!(server)
+        e = caught(() -> read(plc, "MAIN.n"))
+        @test isprogramchange(e) && occursin("symbol version 2 -> 3", e.context)
+        @test !isopen(plc)
     finally
         close(plc)
         close(server)

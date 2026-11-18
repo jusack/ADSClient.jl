@@ -4,13 +4,13 @@
 # Data type information is fetched one type at a time by name (ADSIGRP_SYM_DT_INFOBYNAMEEX)
 # rather than as the whole table (ADSIGRP_SYM_DT_UPLOAD): the table of a real project
 # contains every library type and can be several MB, and it would have to be transferred
-# again after every program change and reconnect, while only the types of the variables
+# again after every reconnect, while only the types of the variables
 # actually accessed are needed. A name query returns a type with its direct members; the
 # types of the members are queried by their names in turn.
 #
 # Cache: `plc.dtcache` (normalized type name -> `DataTypeInfo`) under `plc.lock`, filled
 # outside the lock like the symbol cache. It is emptied whenever `symgen` is incremented
-# (program change 0x711, reconnect, close); an entry fetched before such an increment is
+# (reconnect, close); an entry fetched before such an increment is
 # not stored.
 
 "Read length for `ADSIGRP_SYM_DT_INFOBYNAMEEX` (function blocks with many members and methods have large entries)."
@@ -201,8 +201,7 @@ end
 
 Data type information of the PLC type `typename` (e.g. `"ST_Motor"`; case-insensitive) via
 `ADSIGRP_SYM_DT_INFOBYNAMEEX`, with its direct members. The result is cached in the
-connection until the PLC program changes (0x711), the connection is re-established or
-closed. Unknown type: the device's `ADSError` (e.g. 0x710).
+connection until the connection is re-established or closed. Unknown type: the device's `ADSError` (e.g. 0x710).
 
 `read` and `write` by symbol name use this information for types the codec does not know.
 """

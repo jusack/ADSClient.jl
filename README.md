@@ -45,19 +45,22 @@ while true
 end
 ```
 
-The connection re-establishes itself after network interruptions, controller restarts
-and program changes; a cycle that coincides with the disruption throws an error and is
-not retried (details in the docstring of `ADSConnection`).
+The connection re-establishes itself after network interruptions and controller
+restarts; a cycle that coincides with the disruption throws an error and is not retried
+(details in the docstring of `ADSConnection`). Changing the PLC program while connected
+is not supported: when the connection notices a new program, it closes itself and throws
+`ADSError(0x711)`, which the loop above rethrows; open a new connection to continue.
 `close(plc)` closes the connection.
 
-The controller must have a **route** configured for this computer: its AMS NetId
-(derived from the local IP address as `a.b.c.d.1.1` unless specified, otherwise set
-via `local_netid`) and its IP address. Without it, the controller either does not
-respond or responds with error 0x7. A firewall on or in front of the controller must
-allow TCP port 48898.
+Without Secure ADS (plain AMS/TCP on port 48898, as in this example), the controller must
+have a **route** configured for this computer: its AMS NetId (derived from the local IP
+address as `a.b.c.d.1.1` unless specified, otherwise set via `local_netid`) and its IP
+address. Without it, the controller either does not respond or responds with error 0x7.
+A firewall on or in front of the controller must allow TCP port 48898.
 
-Status: the example runs against the test suite's mock server; against a real controller
-it is **unverified on hardware**.
+Status: plain AMS/TCP has only been tested against the test suite's mock server and is
+**unverified on hardware**; the same calls over Secure ADS (see below) have been tested
+against TwinCAT 3.1.4026.
 
 ## Structs, enums and aliases
 
@@ -85,7 +88,7 @@ datatypeinfo(plc, "ST_Axis")     # the controller's description of the type
   still returns the raw bytes. A variable whose own type the controller does not describe
   (or a pointer) is read as raw bytes.
 - The type information is fetched once per type and cached in the connection; the cache is
-  discarded when the PLC program changes (0x711) and on reconnect.
+  discarded on reconnect.
 
 Status: reading and writing a struct with elementary, STRING and ARRAY members has been
 tested against TwinCAT 3.1.4026 over Secure ADS. Aliases, enums, nested structs,
@@ -119,14 +122,15 @@ resolution; `timestamp = UInt64` gives the raw FILETIME). Each subscription buff
 `buffer` samples; if its consumer falls behind, further samples are dropped, counted
 (`BeckhoffADS.dropped_samples(sub)`) and reported in the log. After a reconnect,
 subscriptions are registered again automatically; a subscription that can no longer be
-registered ends with an error that is logged and thrown when iterating. Changing the PLC
-program while subscribed is not supported: when the controller's symbol version changes,
-every subscription by symbol name ends with such an error. Details in the docstring of
+registered ends with an error that is logged and thrown when iterating. A changed PLC
+program closes the connection, and every subscription ends with that error; while
+subscriptions by symbol name are open, the connection watches the controller's symbol
+version, so this happens without any other access. Details in the docstring of
 `subscribe`.
 
 Status: on-change and cyclic delivery and registration again after a reconnect have
-been tested against TwinCAT 3.1.4026 over Secure ADS. Ending the symbol subscriptions on
-a symbol version change is **unverified on hardware**.
+been tested against TwinCAT 3.1.4026 over Secure ADS. Noticing a program change is
+**unverified on hardware**.
 
 ## Secure ADS (pre-shared key)
 
@@ -152,11 +156,13 @@ can no longer connect to the controller until the controller's TwinCAT runtime i
 restarted. Example: `ADSConnection(...; psk, local_netid = "192.168.0.20.1.2")`.
 
 Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
-symbol name, sum read, writing a struct by symbol name, reconnect). That controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and
-rejects the SHA-1 suites. Beckhoff does not document the exchange after the TLS handshake; it
-follows two open-source implementations (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). TwinCAT is reported to reject PSK
-connections that arrive in quick succession, so with `psk` the default
-`reconnect_delay` is 5 s instead of 1 s. Certificate-based Secure ADS (self-signed or own CA) is not implemented.
+symbol name, sum read, writing a struct by symbol name, notifications, reconnect). That
+controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and rejects the
+SHA-1 suites. Beckhoff does not document the exchange after the TLS handshake; it follows
+two open-source implementations (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+TwinCAT is reported to reject PSK connections that arrive in quick succession, so with
+`psk` the default `reconnect_delay` is 5 s instead of 1 s. Certificate-based Secure ADS
+(self-signed or own CA) is not implemented.
 
 ## Status and open items
 

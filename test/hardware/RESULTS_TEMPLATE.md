@@ -43,12 +43,10 @@ Paste `probe_raw_report.txt` (or attach it):
 ```
 ```
 
-Optional experiment, if step 2 failed after step 1 succeeded, or to learn whether the PLC
-checks the NetId in `TlsConnectInfo`: run step 2 again with XAE closed, and once with
-`BECKHOFF_ADS_LOCAL_NETID` set to a NetId the PLC does not know (e.g. `10.99.99.99.1.1`).
-Note the result of each run:
+If step 2 failed after step 1 succeeded, note the local NetId used and whether it differs
+from the NetId of TwinCAT/XAE on this machine (it must, see README.md):
 
-| Run | Local NetId | XAE running? | TlsConnectInfo error code / flags | AMS answers? |
+| Run | Local NetId | XAE NetId | TlsConnectInfo error code / flags | AMS answers? |
 |---|---|---|---|---|
 | | | | | |
 
