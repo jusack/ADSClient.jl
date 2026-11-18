@@ -5,9 +5,9 @@ for communicating with remote TwinCAT 3 controllers. No binary dependencies;
 runs wherever Julia runs.
 
 > **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
-> name, sum reads and reading and writing structs have been tested against TwinCAT
-> 3.1.4026; everything else has only been tested against a mock server and is
-> **unverified on hardware**.
+> name, sum reads, reading and writing structs, and notifications have been tested
+> against TwinCAT 3.1.4026; everything else has only been tested against a mock
+> server and is **unverified on hardware**.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
@@ -91,6 +91,43 @@ Status: reading and writing a struct with elementary, STRING and ARRAY members h
 tested against TwinCAT 3.1.4026 over Secure ADS. Aliases, enums, nested structs,
 function blocks and arrays of structs are **unverified on hardware**.
 
+## Notifications
+
+Instead of polling, the controller can send values itself: on change or cyclically.
+
+```julia
+using BeckhoffADS, Dates
+
+# Callback: runs in its own task for every sample
+sub = subscribe(plc, "MAIN.nCount"; cycle_time = Millisecond(50)) do value, timestamp
+    @info "MAIN.nCount" value timestamp
+end
+
+# Without callback: iterate over (value, timestamp)
+temps = subscribe(plc, "GVL.rTemp", Float32; mode = :cyclic, cycle_time = Second(1))
+for (t, ts) in temps
+    t > 80 && break
+end
+
+close(temps)
+close(sub)       # close(plc) closes all subscriptions of the connection
+```
+
+Values are decoded like `read(plc, name)`; `subscribe(plc, group, offset, n)` delivers raw
+bytes. Timestamps are the controller's sample time in UTC (`DateTime`, millisecond
+resolution; `timestamp = UInt64` gives the raw FILETIME). Each subscription buffers up to
+`buffer` samples; if its consumer falls behind, further samples are dropped, counted
+(`BeckhoffADS.dropped_samples(sub)`) and reported in the log. After a reconnect,
+subscriptions are registered again automatically; a subscription that can no longer be
+registered ends with an error that is logged and thrown when iterating. Changing the PLC
+program while subscribed is not supported: when the controller's symbol version changes,
+every subscription by symbol name ends with such an error. Details in the docstring of
+`subscribe`.
+
+Status: on-change and cyclic delivery and registration again after a reconnect have
+been tested against TwinCAT 3.1.4026 over Secure ADS. Ending the symbol subscriptions on
+a symbol version change is **unverified on hardware**.
+
 ## Secure ADS (pre-shared key)
 
 Controllers that only accept Secure ADS (TLS 1.2 on TCP port 8016) can be reached with a
@@ -126,7 +163,7 @@ connections that arrive in quick succession, so with `psk` the default
 Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
 automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, structs, function
 blocks, enums and aliases from the controller's data type information, access by symbol
-name, sum commands, `SymbolGroup`.
+name, sum commands, `SymbolGroup`, device notifications (`subscribe`).
 
 Still open:
 
@@ -135,9 +172,10 @@ Still open:
 - Acceptance testing on hardware against a TwinCAT 3 controller beyond the parts
   listed as tested above. The affected places are marked "unverified on hardware" in the
   code.
-- Upload of the complete symbol and data type tables, UDP routes, notifications.
+- Upload of the complete symbol and data type tables, UDP routes.
 - Struct members of type BIT, pointers and references; enum values by name; the
   64-bit time types (LDATE, LDT, LTOD).
+- Registering many notifications in one request (sum command 0xF085).
 
 ## Tests
 
