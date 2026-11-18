@@ -1,12 +1,7 @@
-# Step 3: smoke test of BeckhoffADS over Secure ADS (TLS with pre-shared key).
+# Smoke test of BeckhoffADS against a real controller over Secure ADS (TLS with a
+# pre-shared key). Not part of the automated test suite.
 #
 #   julia --project=. test/hardware/smoke_secure.jl        (from the repository root)
-#
-# Uses the package environment (not test/hardware/Project.toml) and requires a version of
-# BeckhoffADS with Secure ADS support:
-#
-#   psk = PSK(identity, password)            # or PSK(identity, key::Vector{UInt8})
-#   plc = ADSConnection(netid, port; host, psk)   # tcp_port defaults to 8016 with psk
 #
 # Steps: connect, deviceinfo, state, optional symbol reads (BECKHOFF_ADS_SYMBOLS,
 # comma-separated, e.g. "MAIN.x,MAIN.y"), a sum read of those symbols, optional struct
@@ -103,11 +98,6 @@ function latency_stats(ms::Vector{Float64})
 end
 
 function main()
-    isdefined(BeckhoffADS, :PSK) || error(
-        "this version of BeckhoffADS ($(pkgdir(BeckhoffADS))) has no PSK type; " *
-        "check out a version with Secure ADS support")
-    PSKT = getfield(BeckhoffADS, :PSK)
-
     identity = env_required("BECKHOFF_ADS_PSK_IDENTITY")
     addsecret!(identity; minlength = 4)
     pw = get(ENV, "BECKHOFF_ADS_PSK_PASSWORD", "")
@@ -115,7 +105,7 @@ function main()
     isempty(pw) == isempty(hx) && error("set exactly one of BECKHOFF_ADS_PSK_PASSWORD and BECKHOFF_ADS_PSK_HEX")
     isempty(pw) || addsecret!(pw; minlength = 4)
     isempty(hx) || addsecret!(hx)
-    psk = isempty(pw) ? PSKT(identity, hex2bytes(hx)) : PSKT(identity, pw)
+    psk = isempty(pw) ? PSK(identity, hex2bytes(hx)) : PSK(identity, pw)
 
     host = env_required("BECKHOFF_ADS_HOST")
     netid = env_required("BECKHOFF_ADS_NETID")
@@ -128,8 +118,6 @@ function main()
     symbols = filter(!isempty, strip.(split(something(env_optional("BECKHOFF_ADS_SYMBOLS"), ""), ',')))
     structs = filter(!isempty, strip.(split(something(env_optional("BECKHOFF_ADS_STRUCT_SYMBOLS"), ""), ',')))
     struct_write = get(ENV, "BECKHOFF_ADS_STRUCT_WRITE", "") == "1"
-    isempty(structs) || isdefined(BeckhoffADS, :datatypeinfo) || error(
-        "BECKHOFF_ADS_STRUCT_SYMBOLS is set, but this version of BeckhoffADS has no struct support")
     cycles = round(Int, env_number("BECKHOFF_ADS_SMOKE_CYCLES", 20))
     hz = env_number("BECKHOFF_ADS_SMOKE_HZ", 2)
     pause = env_number("BECKHOFF_ADS_RECONNECT_PAUSE", 5)
@@ -207,7 +195,7 @@ function main()
             sleep(pause)
             reconnect!(plc)
             s = state(plc)
-            n = isdefined(BeckhoffADS, :reconnects) ? getfield(BeckhoffADS, :reconnects)(plc) : "n/a"
+            n = BeckhoffADS.reconnects(plc)
             s, "state after reconnect: ADS state $(s.ads); reconnects = $n"
         end
     finally
@@ -223,8 +211,6 @@ end
 filetime_now() = round(UInt64, (time() + 11644473600.0) * 1e7)
 
 function notification_steps(plc, name, pause)
-    isdefined(BeckhoffADS, :subscribe) || error(
-        "this version of BeckhoffADS has no `subscribe`; check out a version with notifications")
     secs = env_number("BECKHOFF_ADS_NOTIFY_SECONDS", 5)
     cycle_ms = env_number("BECKHOFF_ADS_NOTIFY_CYCLE_MS", 100)
     mode = Symbol(something(env_optional("BECKHOFF_ADS_NOTIFY_MODE"), "onchange"))
@@ -251,7 +237,7 @@ function notification_steps(plc, name, pause)
                 length(values), copy(delays), get(values, 1, nothing), get(values, length(values), nothing)
             end
             n == 0 && error("no sample arrived (the PLC sends the current value right after subscribing)")
-            dropped = getfield(BeckhoffADS, :dropped_samples)(sub)
+            dropped = BeckhoffADS.dropped_samples(sub)
             n, "$n samples, first $(short(first_v)), last $(short(last_v)), dropped $dropped; " *
                "PLC timestamp to arrival: " * latency_stats(d)
         end
@@ -287,7 +273,7 @@ function struct_step(plc, name, write_back)
     end
     info === nothing && return
     step("datatypeinfo $(info.typename)") do
-        dt = getfield(BeckhoffADS, :datatypeinfo)(plc, info.typename)
+        dt = datatypeinfo(plc, info.typename)
         dt, short(dt)
     end
     v = step("read struct $name") do
