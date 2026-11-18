@@ -116,9 +116,10 @@ function encode_symbol_entry(info::SymbolInfo; extra::AbstractVector{UInt8} = UI
     return take!(io)
 end
 
-# Entry in the symbol cache of a connection. `ptype` is the type description from the
-# symbol information or the error that `parse_plctype` threw for it (reported only on
-# untyped access). `hashandle == false`: info only, no handle.
+# Entry in the symbol cache of a connection. `ptype` is the type description of the
+# variable (from the codec or the PLC's data type information, see `_symbol_ptype`) or the
+# ArgumentError explaining why there is none (reported only on untyped access).
+# `hashandle == false`: info only, no handle.
 # `conngen`: number of the connection on which the handle was obtained; accesses via the
 # handle are bound to exactly this connection.
 struct _SymEntry
@@ -129,12 +130,6 @@ struct _SymEntry
     conngen::Int
 end
 
-function _SymEntry(info::SymbolInfo, handle::Union{Nothing,UInt32}, conngen::Int)
-    pt = try
-        parse_plctype(info.typename, info.size)
-    catch e
-        e isa ArgumentError || rethrow()
-        e
-    end
-    return _SymEntry(info, pt, handle === nothing ? UInt32(0) : handle, handle !== nothing, conngen)
-end
+_SymEntry(info::SymbolInfo, ptype::Union{PLCType,ArgumentError}, handle::Union{Nothing,UInt32},
+          conngen::Int) =
+    _SymEntry(info, ptype, handle === nothing ? UInt32(0) : handle, handle !== nothing, conngen)

@@ -5,8 +5,9 @@ for communicating with remote TwinCAT 3 controllers. No binary dependencies;
 runs wherever Julia runs.
 
 > **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
-> name and sum reads have been tested against TwinCAT 3.1.4026; everything else has only
-> been tested against a mock server and is **unverified on hardware**.
+> name, sum reads and reading and writing structs have been tested against TwinCAT
+> 3.1.4026; everything else has only been tested against a mock server and is
+> **unverified on hardware**.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
@@ -58,6 +59,38 @@ allow TCP port 48898.
 Status: the example runs against the test suite's mock server; against a real controller
 it is **unverified on hardware**.
 
+## Structs, enums and aliases
+
+Variables whose type is a STRUCT, function block, alias, ENUM or an array of these are
+described by the controller's own data type information; no layout has to be given:
+
+```julia
+st = read(plc, "MAIN.stAxis")    # (bEnable = true, rPos = 12.5f0, stLimits = (rMin = 0.0f0, rMax = 100.0f0), eMode = 2)
+write(plc, "MAIN.stAxis", merge(st, (bEnable = false,)))
+datatypeinfo(plc, "ST_Axis")     # the controller's description of the type
+```
+
+- A struct is a `NamedTuple` with the member names as keys; nested structs are nested
+  `NamedTuple`s, arrays of structs are arrays of `NamedTuple`s. Member offsets come from
+  the controller, so padding and `pack_mode` need no attention.
+- An enum is read as the integer value of its base type (`Int16` for the default INT), an
+  alias as its base type.
+- Writing replaces the whole struct and requires exactly its members (a missing or surplus
+  field is an `ArgumentError` naming it); to change one member, write `"MAIN.stAxis.bEnable"`
+  directly. Padding is written as zero. UNIONs, and structs with bytes their members do not
+  describe (as in some function blocks), can be read but not written as a whole.
+- Bulk reads and writes and `SymbolGroup` handle structs like any other variable.
+- Members that are pointers, references or BIT, or whose type the controller does not
+  describe, are an `ArgumentError` naming the member; `read(plc, name, Vector{UInt8})`
+  still returns the raw bytes. A variable whose own type the controller does not describe
+  (or a pointer) is read as raw bytes.
+- The type information is fetched once per type and cached in the connection; the cache is
+  discarded when the PLC program changes (0x711) and on reconnect.
+
+Status: reading and writing a struct with elementary, STRING and ARRAY members has been
+tested against TwinCAT 3.1.4026 over Secure ADS. Aliases, enums, nested structs,
+function blocks and arrays of structs are **unverified on hardware**.
+
 ## Secure ADS (pre-shared key)
 
 Controllers that only accept Secure ADS (TLS 1.2 on TCP port 8016) can be reached with a
@@ -82,8 +115,7 @@ can no longer connect to the controller until the controller's TwinCAT runtime i
 restarted. Example: `ADSConnection(...; psk, local_netid = "192.168.0.20.1.2")`.
 
 Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
-symbol name, sum read, reconnect); writing over Secure ADS is **unverified on
-hardware**. That controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and
+symbol name, sum read, writing a struct by symbol name, reconnect). That controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and
 rejects the SHA-1 suites. Beckhoff does not document the exchange after the TLS handshake; it
 follows two open-source implementations (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). TwinCAT is reported to reject PSK
 connections that arrive in quick succession, so with `psk` the default
@@ -92,17 +124,20 @@ connections that arrive in quick succession, so with `psk` the default
 ## Status and open items
 
 Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
-automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, access by
-symbol name, sum commands, `SymbolGroup`.
+automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, structs, function
+blocks, enums and aliases from the controller's data type information, access by symbol
+name, sum commands, `SymbolGroup`.
 
 Still open:
 
 - Reference tests against Beckhoff's C library (client and mock server share
   the same protocol code and author).
-- Acceptance testing on hardware against a TwinCAT 3 controller beyond the Secure ADS
-  reads listed above. The affected places are marked "unverified on hardware" in the
+- Acceptance testing on hardware against a TwinCAT 3 controller beyond the parts
+  listed as tested above. The affected places are marked "unverified on hardware" in the
   code.
-- Symbol and data type upload, structs, UDP routes, notifications.
+- Upload of the complete symbol and data type tables, UDP routes, notifications.
+- Struct members of type BIT, pointers and references; enum values by name; the
+  64-bit time types (LDATE, LDT, LTOD).
 
 ## Tests
 
