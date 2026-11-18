@@ -1,6 +1,6 @@
 # Device notifications: `subscribe`, `Subscription` and the per-connection state that routes
-# notification samples to subscriptions, registers them again after a reconnect and ends
-# the symbol subscriptions when the symbol version changes.
+# notification samples to subscriptions, registers them again after a reconnect and
+# closes the connection when the PLC's symbol version changes.
 #
 # Sources (descriptions in our own words, no code copied):
 # - Request, response and sample layouts, transmission modes: AdsDef.h of Beckhoff/ADS
@@ -122,11 +122,9 @@ mutable struct Subscription{T,TS}
     callback_logged::Int
     last_callback_log::Float64
     task::Union{Nothing,Task}
-    # Under hub.lock: notification handle and the connection number it belongs to (0: none);
-    # for a symbol subscription the symbol version at its first registration (-1: none yet).
+    # Under hub.lock: notification handle and the connection number it belongs to (0: none).
     handle::UInt32
     gen::Int
-    symver::Int
 end
 
 function Subscription{T,TS}(plc::ADSConnection, desc::AbstractString, bysymbol::Bool, resolve,
@@ -136,7 +134,7 @@ function Subscription{T,TS}(plc::ADSConnection, desc::AbstractString, bysymbol::
     return Subscription{T,TS}(plc, String(desc), bysymbol, resolve, mode, cycletime, maxdelay,
                               capacity, callback, lk, Threads.Condition(lk),
                               Tuple{UInt64,Vector{UInt8},Any}[], nothing, true, nothing,
-                              0, 0, 0, -Inf, 0, 0, -Inf, nothing, UInt32(0), 0, -1)
+                              0, 0, 0, -Inf, 0, 0, -Inf, nothing, UInt32(0), 0)
 end
 
 # ---------------------------------------------------------------------------
@@ -208,12 +206,10 @@ reconnects by itself (with `reconnect = true`, honoring `reconnect_delay`) when 
 lost, also if no other call is made; samples during the interruption are lost. Losing and
 restoring the connection is logged.
 
-Changing the PLC program while subscribed is not supported. The connection watches the
-PLC's symbol version (`ADSIGRP_SYM_VERSION`) while symbol subscriptions are open; when it
-has changed (new PLC program, also one loaded while the connection was lost), every
-subscription by symbol name ends with an error as described below, because the memory
-location it covers may have moved. Subscriptions by IndexGroup/IndexOffset are not
-affected.
+A changed PLC program closes the connection (see [`ADSConnection`](@ref), "Program
+changes"), and every subscription ends with that error. While subscriptions by symbol
+name are open, the connection watches the PLC's symbol version (`ADSIGRP_SYM_VERSION`),
+so the change is noticed without any other access.
 
 If registering again fails with an error other than a connection error or timeout, the
 subscription ends: the error is logged, [`subscription_error`](@ref) returns it,
@@ -523,10 +519,6 @@ end
 function _register!(plc::ADSConnection, hub::_Notifications, sub::Subscription, gen::Int)
     @lock(hub.lock, sub.gen) == gen && return true
     isopen(sub) || return false
-    if sub.bysymbol
-        old, cur = @lock hub.lock (sub.symver, hub.version)
-        old >= 0 && old != cur && throw(_symversion_error(sub, old, cur))
-    end
     group, offset, n, dec = sub.resolve(plc, gen)
     payload = encode_add_notification_request(group, offset, n, sub.mode, sub.maxdelay,
                                               sub.cycletime)
@@ -538,28 +530,22 @@ function _register!(plc::ADSConnection, hub::_Notifications, sub::Subscription, 
         hub.active[handle] = sub
         sub.handle = handle
         sub.gen = gen
-        sub.bysymbol && sub.symver < 0 && (sub.symver = hub.version)
         return true
     end
     return h !== nothing
 end
 
-_symversion_error(sub::Subscription, old::Int, new::Int) =
-    ErrorException("subscription $(sub.desc): the PLC's symbol version changed from $old " *
-                   "to $new (new PLC program); subscriptions by symbol name do not follow " *
-                   "program changes, subscribe again")
-
-# Registers the on-change watch on the symbol version on connection `gen`. The version is
-# read first, so a change between reading the symbol information of the subscriptions
-# registered afterwards and the first sample of the watch is detected.
+# Registers the on-change watch on the symbol version on connection `gen`, after checking
+# the version on this connection (a program change while disconnected closes the
+# connection here). Every sample of the watch, including the first one, is compared with
+# the connection's version by the supervisor.
 function _register_watch!(plc::ADSConnection, hub::_Notifications, gen::Int)
     ctx = "subscriptions: watch symbol version"
-    ver = Int(first(_read_raw(plc, ADSIGRP_SYM_VERSION, 0, 1, ctx; conngen = gen)))
+    _check_symversion!(plc, gen, ctx)
     payload = encode_add_notification_request(ADSIGRP_SYM_VERSION, 0, 1, ADSTRANS_SERVERONCHA, 0, 0)
     _add!(plc, hub, gen, payload, ctx) do handle
         hub.verhandle = handle
         hub.vergen = gen
-        hub.version = ver
         hub.verchanged = false
         return true
     end
@@ -674,12 +660,9 @@ end
 
 function _version_sample!(hub::_Notifications, data::Vector{UInt8})
     isempty(data) && throw(ProtocolError("symbol version notification without data"))
-    v = Int(first(data))
-    if v != hub.version
-        hub.version = v
-        hub.verchanged = true
-        notify(hub.event)
-    end
+    hub.version = Int(first(data))
+    hub.verchanged = true
+    notify(hub.event)
     return nothing
 end
 
@@ -847,21 +830,17 @@ end
 function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{Any}, gen::Int)
     @lock hub.lock _switch_gen!(hub, gen)
     symsubs = filter(s -> s.bysymbol, subs)
-    # New PLC program: the symbol subscriptions may point to old memory locations.
-    changed = lock(hub.lock) do
+    # A sample of the symbol version watch: compare with the connection's version.
+    changed, v = lock(hub.lock) do
         c = hub.verchanged && hub.vergen == gen
         hub.verchanged = false
-        c
+        c, hub.version
     end
     if changed
-        lock(plc.lock) do
-            filter!(kv -> last(kv).hashandle, plc.symcache)
-            empty!(plc.dtcache)
-            plc.symgen += 1
-        end
-        for s in symsubs
-            old, cur = @lock hub.lock (s.symver, hub.version)
-            old >= 0 && old != cur && _fail!(s, _symversion_error(s, old, cur))
+        old = @lock plc.lock plc.symversion
+        if old >= 0 && v != old
+            _program_changed!(plc, "subscriptions", "symbol version $old -> $v")
+            return nothing
         end
     end
     if !isempty(symsubs) && hub.vergen != gen
@@ -925,8 +904,9 @@ function _close_subscriptions!(plc::ADSConnection, t::AbstractTransport, gen::In
         hub.vergen = 0
         s, hs
     end
+    reason = @lock plc.lock plc.closereason
     for s in subs
-        _mark_closed!(s, nothing)
+        _mark_closed!(s, reason)
     end
     notify(hub.event)
     isopen(t) || return nothing

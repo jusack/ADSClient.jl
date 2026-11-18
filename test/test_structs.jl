@@ -270,8 +270,8 @@ end
         n0 = server.request_count
         v = read(plc, "MAIN.stData")
         @test v == expected && typeof(v) == typeof(expected)
-        # info, handle, ST_Data, E_Mode, ST_Inner, ST_Pt, value
-        @test server.request_count - n0 == 7
+        # symbol version, info, handle, ST_Data, E_Mode, ST_Inner, ST_Pt, value
+        @test server.request_count - n0 == 8
         @test count(f -> group_of(f) == 0xF011, MockServer.received_frames(server)[end-6:end]) == 4
         # Same type for another variable: no further data type queries
         n0 = server.request_count
@@ -445,7 +445,7 @@ end
         n0 = server.request_count
         v = read(plc, ["MAIN.stP", "MAIN.stL", "MAIN.n"])
         @test v == Any[p1, (a = p1, b = p2), Int16(5)]
-        @test server.request_count - n0 == 4               # resolve, ST_Pt, ST_Line, read
+        @test server.request_count - n0 == 5               # symbol version, resolve, ST_Pt, ST_Line, read
         write(plc, ["MAIN.stP" => p2, "MAIN.stL" => (b = p1, a = p2), "MAIN.n" => 6])
         @test read(plc, (p = "MAIN.stP", l = "MAIN.stL", n = "MAIN.n")) ==
               (p = p2, l = (a = p2, b = p1), n = Int16(6))
@@ -462,7 +462,7 @@ end
     end
 end
 
-@testitem "Structs: data type cache, program change, reconnect" tags = [:integration] setup = [MockSetup] begin
+@testitem "Structs: data type cache, reconnect, program change" tags = [:integration] setup = [MockSetup] begin
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_struct_type!(server, "ST_V", ["n" => "INT"])
@@ -474,25 +474,23 @@ end
     try
         @test read(plc, "MAIN.st") === (n = Int16(3),)
         @test haskey(plc.dtcache, "st_v")
-        # New PLC program with a different layout of ST_V
-        MockServer.add_struct_type!(server, "ST_V", ["n" => "INT", "r" => "LREAL"])
-        MockServer.add_struct_symbol!(server, "MAIN.st", "ST_V", (n = 5, r = 2.5))
-        MockServer.add_struct_symbol!(server, "MAIN.st2", "ST_V", (n = 6, r = 3.5))
-        MockServer.bump_symbol_version!(server)
         q = dtqueries()
-        @test read(plc, "MAIN.st") === (n = Int16(5), r = 2.5)      # 0x711: info and type again
-        @test dtqueries() == q + 1
-        @test read(plc, "MAIN.st2") === (n = Int16(6), r = 3.5)     # same type: from the cache
-        @test dtqueries() == q + 1
-        write(plc, "MAIN.st", (n = 1, r = 0.25))
-        @test read(plc, "MAIN.st") === (n = Int16(1), r = 0.25)
+        @test read(plc, "MAIN.st2") === (n = Int16(4),)            # same type: from the cache
+        @test dtqueries() == q
 
         # Reconnect discards the data type cache
         MockServer.disconnect_clients!(server)
         @test MockSetup.waitfor(() -> !isconnected(plc))
-        @test read(plc, "MAIN.st") === (n = Int16(1), r = 0.25)
+        @test read(plc, "MAIN.st") === (n = Int16(3),)
         @test BeckhoffADS.reconnects(plc) == 1
-        @test dtqueries() == q + 2
+        @test dtqueries() == q + 1
+
+        # New PLC program with a different layout of ST_V: the connection closes
+        MockServer.add_struct_type!(server, "ST_V", ["n" => "INT", "r" => "LREAL"])
+        MockServer.add_struct_symbol!(server, "MAIN.st", "ST_V", (n = 5, r = 2.5))
+        MockServer.bump_symbol_version!(server)
+        @test MockSetup.isprogramchange(MockSetup.quietcatch(() -> read(plc, "MAIN.st")))
+        @test isempty(plc.dtcache) && isempty(plc.symcache)
         # close empties it as well
         close(plc)
         @test isempty(plc.dtcache) && isempty(plc.symcache)

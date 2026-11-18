@@ -374,39 +374,47 @@ end
             @test next(ch)[1] == 3
             @test MockSetup.waitfor(() -> isregistered(sub) && isregistered(raw))
 
-            # New PLC program: MAIN.n moves to a new memory location; the symbol
-            # subscriptions end with an error, the raw one stays
-            MockServer.add_typed_symbol!(server, "MAIN.n", "DINT", 40)
+            # New PLC program: the symbol version watch notices it and closes the
+            # connection; every subscription, the raw one included, ends with its error
             MockServer.bump_symbol_version!(server)
-            @test MockSetup.waitfor(() -> !isopen(sub) && !isopen(gone))
-            @test subscription_error(sub) isa ErrorException
-            @test occursin("symbol version changed from", sprint(showerror, subscription_error(sub)))
+            @test MockSetup.waitfor(() -> !isopen(plc) && !isopen(sub) && !isopen(gone) && !isopen(raw))
+            @test MockSetup.isprogramchange(subscription_error(sub))
+            @test MockSetup.isprogramchange(subscription_error(raw))
             NoteSetup.drain(gone)
-            @test_throws "subscribe again" iterate(gone)
-            @test isopen(raw) && MockSetup.waitfor(() -> isregistered(raw))
-            # Only the raw subscription is left; the watch has been deleted
-            @test MockSetup.waitfor(() -> MockServer.notification_count(server) == 1)
-
-            # Subscribing again after the change follows the new memory location
-            sub2 = subscribe(f, plc, "MAIN.n")
-            @test until_value(ch, 40) !== :timeout
-            MockServer.set_value!(server, "MAIN.n", 41)
-            @test until_value(ch, 41) !== :timeout
-
-            # New program while the connection is lost: noticed when registering again
-            MockServer.stop!(server)
-            @test MockSetup.waitfor(() -> !isregistered(sub2))
-            MockServer.bump_symbol_version!(server)
-            MockServer.restart!(server)
-            @test MockSetup.waitfor(() -> !isopen(sub2), 10)
-            @test occursin("symbol version changed from", sprint(showerror, subscription_error(sub2)))
-            @test MockSetup.waitfor(() -> isregistered(raw), 10)
-            close(raw)
+            @test_throws "PLC program has changed" iterate(gone)
+            @test MockSetup.waitfor(() -> MockServer.notification_count(server) == 0)
+            @test MockSetup.isprogramchange(MockSetup.catcherr(() -> subscribe(plc, "MAIN.n")))
         end
         msgs = [r.message for r in logger.logs]
         @test any(m -> occursin("lost", m), msgs)
         @test any(m -> occursin("re-established", m), msgs)
-        @test count(r -> r.level == Logging.Error && occursin("ended with an error", r.message), logger.logs) == 3
+        @test count(r -> r.level == Logging.Error && occursin("PLC program", r.message), logger.logs) == 1
+        @test !any(r -> occursin("ended with an error", r.message), logger.logs)
+    finally
+        close(plc)
+        close(server)
+    end
+end
+
+@testitem "Notifications: program change while disconnected" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
+    using BeckhoffADS: isregistered, subscription_error
+    using Logging
+    MockServer = MockSetup.MockServer
+    server = MockServer.start()
+    MockServer.add_typed_symbol!(server, "MAIN.n", "DINT", 1)
+    plc = MockSetup.connect(server; reconnect_delay = 0.1, connect_timeout = 1)
+    try
+        with_logger(NullLogger()) do
+            sub = subscribe(plc, "MAIN.n")
+            @test NoteSetup.next(sub)[1] == 1
+            MockServer.stop!(server)
+            @test MockSetup.waitfor(() -> !isregistered(sub))
+            MockServer.bump_symbol_version!(server)
+            MockServer.restart!(server)
+            # Noticed when the watch is registered on the new connection
+            @test MockSetup.waitfor(() -> !isopen(plc), 10)
+            @test MockSetup.isprogramchange(subscription_error(sub))
+        end
     finally
         close(plc)
         close(server)
@@ -497,11 +505,9 @@ end
             MockServer.disconnect_clients!(server)
             @test NoteSetup.until_value(ch, 2; secs = 10) !== :timeout
             MockServer.bump_symbol_version!(server)
-            @test MockSetup.waitfor(() -> !isopen(sub))
+            @test MockSetup.waitfor(() -> !isopen(plc) && !isopen(sub) && !isopen(raw))
         end
-        @test subscription_error(sub) isa ErrorException && isregistered(raw)
-        close(plc)
-        @test !isopen(sub) && !isopen(raw)
+        @test MockSetup.isprogramchange(subscription_error(sub))
         @test MockSetup.waitfor(() -> MockServer.notification_count(server) == 0)
     finally
         close(plc)
