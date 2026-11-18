@@ -33,8 +33,5 @@ jobs:
         with:
           version: ${{ matrix.version }}
       - uses: julia-actions/cache@v2
-      - shell: bash
-        run: |
-          julia --startup-file=no -e 'println("CPU threads: ", Sys.CPU_THREADS, ", Julia threads: ", Threads.nthreads(:default), " + ", Threads.nthreads(:interactive), " interactive")'
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1

@@ -210,7 +210,7 @@ end
                  max_frame_size = MAX_FRAME_SIZE, debug = false, tls_hostname = nothing)
 
 Secure ADS connection with a pre-shared key: TLS 1.2 to `host:tcp_port`, then one
-[`TlsConnectInfo`](@ref BeckhoffADS.TlsConnectInfo) exchange, then AMS packets without
+`TlsConnectInfo` exchange, then AMS packets without
 the AMS/TCP header. Requests, responses, timeouts, notifications and closing behave as
 for [`TCPTransport`](@ref).
 
