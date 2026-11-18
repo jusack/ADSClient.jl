@@ -600,7 +600,8 @@ function _client_loop(s::Server, sock::TCPSocket)
                 length(s.frames) > s.max_frames && popfirst!(s.frames)
                 s.delay, s.drop_responses
             end
-            resp = _respond(s, h, payload)
+            resp = _note_request(s, conn, wlock, h, payload)   # notifications.jl
+            resp === nothing && (resp = _respond(s, h, payload))
             drop && continue
             if delay > 0
                 # Delayed response in its own task so that further requests do not wait.
@@ -732,12 +733,6 @@ function _dispatch(s::Server, cmd::UInt16, payload::Vector{UInt8})
                 s.devstate = dev
             end
             return 0x0, encode_write_control_response(0)
-        elseif cmd == CMD_ADD_NOTIFICATION
-            decode_add_notification_request(payload)
-            return 0x0, encode_add_notification_response(ADSERR_DEVICE_SRVNOTSUPP, 0)
-        elseif cmd == CMD_DELETE_NOTIFICATION
-            decode_delete_notification_request(payload)
-            return 0x0, encode_delete_notification_response(ADSERR_DEVICE_SRVNOTSUPP)
         elseif cmd == CMD_READ_WRITE
             g, o, n, data = decode_readwrite_request(payload)
             res, out = handle_readwrite(s, g, o, n, data)
@@ -972,6 +967,7 @@ function _sum_readwrite(s::Server, n::UInt32, readlen::UInt32, data::Vector{UInt
     return UInt32(0), vcat(heads, payload)
 end
 
+include("notifications.jl")
 
 include("datatypes.jl")
 

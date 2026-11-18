@@ -52,9 +52,13 @@
             _, p = raw_request(sock, tgt, 2, encode_read_request(0x4025, 0, 4))
             @test decode_read_response(p) == (0, UInt8[0, 0, 1, 0])     # 65536
 
-            # Notifications are not supported
-            _, p = raw_request(sock, tgt, 6, encode_add_notification_request(0x4020, 0, 1, 4, 0, 0))
-            @test decode_add_notification_response(p)[1] == 0x701
+            # Notifications: client-driven transmission modes are rejected, unknown handles too
+            _, p = raw_request(sock, tgt, 6, encode_add_notification_request(0x4020, 0, 1, 1, 0, 0))
+            @test decode_add_notification_response(p)[1] == 0x70B
+            _, p = raw_request(sock, tgt, 6, encode_add_notification_request(0x4020, 70000, 1, 4, 0, 0))
+            @test decode_add_notification_response(p)[1] == 0x703
+            _, p = raw_request(sock, tgt, 7, UInt8[0x99, 0, 0, 0])
+            @test decode_add_notification_response(p)[1] == 0x714
             # Unknown command -> AMS error 0x8
             h, p = raw_request(sock, tgt, 42, UInt8[])
             @test h.errorcode == 0x8

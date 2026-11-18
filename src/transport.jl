@@ -19,7 +19,8 @@
     AbstractTransport
 
 Interface for the path to an ADS device. A transport implements
-[`request`](@ref), `Base.close`, `Base.isopen` and [`local_address`](@ref).
+[`request`](@ref), `Base.close`, `Base.isopen` and [`local_address`](@ref); for
+notifications ([`subscribe`](@ref)) also [`set_notification_sink!`](@ref).
 """
 abstract type AbstractTransport end
 
@@ -330,7 +331,8 @@ Registers `f(header::AmsHeader, payload::Vector{UInt8})` for incoming
 DeviceNotifications (command 8); `nothing` removes the receiver. `f` runs in the
 transport's reader task and must return quickly (e.g. only put into a `Channel`): no
 response is delivered while it runs.
-Without a receiver, notifications are discarded.
+Without a receiver, notifications are discarded. An [`ADSConnection`](@ref) installs its
+own receiver on each of its transports (see [`subscribe`](@ref)).
 """
 function set_notification_sink!(t::_StreamTransport, f)
     @lock t.lock t.notification_sink = f

@@ -34,7 +34,8 @@ Run them in this order. If step 1 fails, steps 2 and 3 cannot work.
 Step 3 is written against the following API, which must exist in the checked-out
 BeckhoffADS version: `PSK(identity, password)` or `PSK(identity, key::Vector{UInt8})`, and
 `ADSConnection(netid, port; host, psk)` with `tcp_port` defaulting to 8016 when `psk` is
-given. Without it, the script stops with a message saying so.
+given. The optional notification steps also need `subscribe`. Without these, the script
+stops with a message saying so.
 
 ## Prerequisites on the test machine
 
@@ -106,6 +107,10 @@ other characters use `BECKHOFF_ADS_PSK_HEX`.
 | `BECKHOFF_ADS_SMOKE_CYCLES`, `BECKHOFF_ADS_SMOKE_HZ` | 20, 2 | timed loop in step 3 |
 | `BECKHOFF_ADS_OPENSSL` | OpenSSL_jll | path of an `openssl.exe` to use instead |
 | `BECKHOFF_ADS_DEBUG` | unset | `1`: stack traces in step 3 |
+| `BECKHOFF_ADS_NOTIFY_SYMBOL` | unset | step 3: symbol for the notification steps (skipped if unset) |
+| `BECKHOFF_ADS_NOTIFY_SECONDS` | 5 | step 3: how long to collect notification samples |
+| `BECKHOFF_ADS_NOTIFY_MODE` | `onchange` | step 3: `onchange` or `cyclic` |
+| `BECKHOFF_ADS_NOTIFY_CYCLE_MS` | 100 | step 3: cycle time of the notification in ms |
 
 **Local NetId.** Use the AMS NetId of the test machine as TwinCAT knows it (tray icon or
 XAE: SYSTEM > Routes > NetId Management), because the PLC's route for this machine was
@@ -131,6 +136,15 @@ julia +lts --project=test/hardware test/hardware/probe_raw.jl
 # Step 3
 julia --project=. test/hardware/smoke_secure.jl > smoke_report.txt
 ```
+
+With `BECKHOFF_ADS_NOTIFY_SYMBOL` set, step 3 also subscribes to that symbol, reports the
+number of samples within `BECKHOFF_ADS_NOTIFY_SECONDS`, the dropped samples and the delay
+between the PLC's timestamp and the arrival on this machine (this delay includes the
+offset between the two clocks, so only its spread is meaningful unless both are
+synchronized), forces a reconnect, checks that samples arrive again, and closes the
+subscription. A symbol whose value changes in every PLC cycle (e.g. a counter) gives the
+most informative result; with `onchange` and a constant value, only the initial sample
+arrives.
 
 `probe_raw.jl --skip-header-test` leaves out the second connection (the frame with
 AMS/TCP header). All scripts exit with status 1 on failure and print the reason.

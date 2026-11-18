@@ -12,15 +12,24 @@
 # comma-separated, e.g. "MAIN.x,MAIN.y"), a sum read of those symbols, optional struct
 # reads (BECKHOFF_ADS_STRUCT_SYMBOLS, variables of a STRUCT type, e.g. "MAIN.stData") with
 # an optional unchanged write-back (BECKHOFF_ADS_STRUCT_WRITE=1), a timed loop with
-# latency statistics, and a forced reconnect. Every step is reported as PASS or FAIL; the
-# exit code is 1 if any step failed. The key, password and identity are never printed.
+# latency statistics, a forced reconnect and optionally device notifications
+# (BECKHOFF_ADS_NOTIFY_SYMBOL). Every step is reported as PASS or FAIL; the exit code is 1
+# if any step failed. The key, password and identity are never printed.
 #
 # Settings (environment): see README.md. Optional: BECKHOFF_ADS_SYMBOLS,
 # BECKHOFF_ADS_STRUCT_SYMBOLS, BECKHOFF_ADS_STRUCT_WRITE,
 # BECKHOFF_ADS_LOCAL_NETID, BECKHOFF_ADS_TCP_PORT (only passed on when set, so that the
 # default port is exercised otherwise), BECKHOFF_ADS_SMOKE_CYCLES (default 20),
 # BECKHOFF_ADS_SMOKE_HZ (default 2), BECKHOFF_ADS_RECONNECT_PAUSE (seconds before the
-# forced reconnect, default 5), BECKHOFF_ADS_DEBUG=1 (print stack traces).
+# forced reconnect, default 5), BECKHOFF_ADS_DEBUG=1 (print stack traces),
+# BECKHOFF_ADS_NOTIFY_SYMBOL (symbol to subscribe to), BECKHOFF_ADS_NOTIFY_SECONDS
+# (observation time, default 5), BECKHOFF_ADS_NOTIFY_MODE (onchange or cyclic, default
+# onchange), BECKHOFF_ADS_NOTIFY_CYCLE_MS (cycle time, default 100).
+#
+# Notification step: subscribes, counts the samples within the observation time and
+# reports the delay between the PLC's timestamp and the arrival here (this includes the
+# clock offset between the PLC and this machine), then forces a reconnect and waits for
+# the subscription to deliver again, then closes it.
 
 using BeckhoffADS
 
@@ -192,6 +201,8 @@ function main()
                                      latency_stats(lat))
             lat, latency_stats(lat)
         end
+        notify_symbol = env_optional("BECKHOFF_ADS_NOTIFY_SYMBOL")
+        notify_symbol === nothing || notification_steps(plc, notify_symbol, pause)
         step("forced reconnect") do
             sleep(pause)
             reconnect!(plc)
@@ -206,6 +217,63 @@ function main()
         end
     end
     return summary()
+end
+
+# Arrival time as FILETIME (100 ns steps since 1601-01-01 UTC), like the PLC's timestamps.
+filetime_now() = round(UInt64, (time() + 11644473600.0) * 1e7)
+
+function notification_steps(plc, name, pause)
+    isdefined(BeckhoffADS, :subscribe) || error(
+        "this version of BeckhoffADS has no `subscribe`; check out a version with notifications")
+    secs = env_number("BECKHOFF_ADS_NOTIFY_SECONDS", 5)
+    cycle_ms = env_number("BECKHOFF_ADS_NOTIFY_CYCLE_MS", 100)
+    mode = Symbol(something(env_optional("BECKHOFF_ADS_NOTIFY_MODE"), "onchange"))
+    mode in (:onchange, :cyclic) || error("BECKHOFF_ADS_NOTIFY_MODE must be onchange or cyclic")
+    lk = ReentrantLock()
+    delays = Float64[]           # ms between the PLC's timestamp and the arrival
+    values = Any[]
+    sub = step("subscribe $name ($mode, $(cycle_ms) ms)") do
+        s = subscribe(plc, name; mode, cycle_time = cycle_ms / 1000,
+                      timestamp = UInt64) do v, ft
+            arrival = filetime_now()
+            lock(lk) do
+                push!(delays, (Float64(arrival) - Float64(ft)) / 1e4)
+                push!(values, v)
+            end
+        end
+        s, "subscribed"
+    end
+    sub === nothing && return
+    try
+        step("notifications for $secs s") do
+            sleep(secs)
+            n, d, first_v, last_v = lock(lk) do
+                length(values), copy(delays), get(values, 1, nothing), get(values, length(values), nothing)
+            end
+            n == 0 && error("no sample arrived (the PLC sends the current value right after subscribing)")
+            dropped = getfield(BeckhoffADS, :dropped_samples)(sub)
+            n, "$n samples, first $(short(first_v)), last $(short(last_v)), dropped $dropped; " *
+               "PLC timestamp to arrival: " * latency_stats(d)
+        end
+        step("notifications after reconnect") do
+            sleep(pause)
+            n0 = lock(() -> length(values), lk)
+            reconnect!(plc)
+            t0 = time()
+            while lock(() -> length(values), lk) == n0 && time() - t0 < 10
+                sleep(0.05)
+            end
+            n1 = lock(() -> length(values), lk)
+            n1 > n0 || error("no sample within 10 s after the reconnect")
+            n1, "first sample after $(round((time() - t0) * 1000; digits = 1)) ms"
+        end
+    finally
+        step("close subscription") do
+            close(sub)
+            nothing, "closed"
+        end
+    end
+    return
 end
 
 # Struct steps: the type information, a read that must yield a NamedTuple (or an array of

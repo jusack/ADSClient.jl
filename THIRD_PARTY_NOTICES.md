@@ -112,6 +112,12 @@ only the direct members and that enums carry their base type in the type field f
 this project. No code was copied. `src/datatypeinfo.jl` carries a corresponding note in
 its file header.
 
+For device notifications, addressing a symbol through the IndexGroup/IndexOffset of its
+symbol information, watching the symbol version (`ADSIGRP_SYM_VERSION`) with an on-change
+notification to detect a new PLC program, and registering all subscriptions again after
+a reconnect follow this project. No code was copied. `src/notifications.jl` carries a
+corresponding note in its file header.
+
 ```
 MIT License
 
