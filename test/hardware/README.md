@@ -9,6 +9,22 @@ optional struct reads with an optional unchanged write-back, a timed loop with l
 statistics, optional device notifications (including delivery after a reconnect), and a
 forced reconnect.
 
+## PLC program
+
+[`plc/`](plc) contains the PLC objects the optional steps need, as TwinCAT object files
+without a project: the program `PRG_AdsSmoke` and its struct type `ST_AdsSmoke`. To use
+them, add both to any PLC project ("Add" → "Existing Item..."), call
+`PRG_AdsSmoke.Begin();` as the first and `PRG_AdsSmoke.Finish();` as the last statement of
+`MAIN` (or of another program in one task), build and download. Then set:
+
+```powershell
+$env:BECKHOFF_ADS_SYMBOLS = "PRG_AdsSmoke.nCount"
+$env:BECKHOFF_ADS_STRUCT_SYMBOLS = "PRG_AdsSmoke.stData"
+$env:BECKHOFF_ADS_STRUCT_WRITE = "1"          # the program never changes stData
+$env:BECKHOFF_ADS_NOTIFY_SYMBOL = "PRG_AdsSmoke.nCount"
+$env:BECKHOFF_ADS_CONSISTENCY = "1"
+```
+
 ## Settings
 
 All settings are environment variables. In PowerShell, the identity and password can be
@@ -49,7 +65,7 @@ characters use `BECKHOFF_ADS_PSK_HEX`.
 | `BECKHOFF_ADS_NOTIFY_MODE` | `onchange` | `onchange` or `cyclic` |
 | `BECKHOFF_ADS_NOTIFY_CYCLE_MS` | 100 | cycle time of the notification in ms |
 | `BECKHOFF_ADS_CONSISTENCY` | unset | `1`: consistency steps (see below) |
-| `BECKHOFF_ADS_CONSISTENCY_PREFIX` | `MAIN` | program or GVL that holds the variables of the consistency steps |
+| `BECKHOFF_ADS_CONSISTENCY_PREFIX` | `PRG_AdsSmoke` | program or GVL that holds the variables of the consistency steps |
 | `BECKHOFF_ADS_CONSISTENCY_CYCLES` | 1000 | reads and writes per consistency step |
 | `BECKHOFF_ADS_DEBUG` | unset | `1`: print stack traces |
 
@@ -86,35 +102,12 @@ variables the PLC program does not change while the script runs.
 
 **Consistency.** With `BECKHOFF_ADS_CONSISTENCY=1`, the script checks whether a single
 ADS read or write of a block, and the entries of one sum write, fall between two PLC
-cycles. The PLC program needs these variables (in `MAIN` or the program/GVL named by
-`BECKHOFF_ADS_CONSISTENCY_PREFIX`):
-
-```iecst
-VAR
-    nCycle     : UDINT;
-    aCycle     : ARRAY[0..255] OF UDINT;
-    aWrite     : ARRAY[0..255] OF UDINT;
-    nWriteA, nWriteB : UDINT;
-    nTornWrite, nSplitSum, nOrderSum : UDINT;
-    i : INT;
-END_VAR
-
-// at the start of the cycle
-nCycle := nCycle + 1;
-aCycle[0] := nCycle;
-
-// ... rest of the program ...
-
-// at the end of the cycle
-FOR i := 1 TO 255 DO
-    IF aWrite[i] <> aWrite[0] THEN nTornWrite := nTornWrite + 1; EXIT; END_IF
-END_FOR
-IF nWriteA <> nWriteB THEN
-    IF nWriteA = nWriteB + 1 THEN nSplitSum := nSplitSum + 1;
-    ELSE nOrderSum := nOrderSum + 1; END_IF
-END_IF
-FOR i := 1 TO 255 DO aCycle[i] := nCycle; END_FOR
-```
+cycles. It uses the variables `nCycle`, `aCycle`, `aWrite`, `nWriteA`, `nWriteB`,
+`nTornWrite`, `nSplitSum` and `nOrderSum` of the program or GVL named by
+`BECKHOFF_ADS_CONSISTENCY_PREFIX`, as declared in [`PRG_AdsSmoke`](plc/PRG_AdsSmoke.TcPOU):
+its action `Begin` writes the cycle counter to `aCycle[0]` at the start of each cycle,
+its action `Finish` checks `aWrite`, `nWriteA` and `nWriteB` and writes the counter to
+`aCycle[1..255]` at the end.
 
 The script reads `aCycle` repeatedly (unequal elements: the read overlapped a cycle),
 writes `aWrite` with equal elements (the PLC counts cycles that see a partly written
