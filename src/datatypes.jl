@@ -24,12 +24,12 @@ const _NO_DTINFO_CODES = (0x0710, 0x070C, 0x0701, 0x0702)
 
 const _RE_POINTER = r"^(POINTER|REFERENCE)\s+TO\s"i
 
-# Unverified on hardware: which of these name forms and flags TwinCAT reports for pointer,
-# reference and interface members.
+# TwinCAT 3.1.4026 names pointer and reference members "POINTER TO INT" and
+# "REFERENCE TO INT". Flag 0x0080_0000 is no pointer criterion: TwinCAT sets it on pointer
+# types and also on every struct or function block that contains one.
 _ispointer(typename::AbstractString) = occursin(_RE_POINTER, strip(typename))
 _ispointer(dt::DataTypeInfo) =
-    _ispointer(dt.name) ||
-    dt.flags & (_DTFLAG_REFERENCETO | _DTFLAG_TCCOMIFACEPTR | _DTFLAG_PLCPOINTERTYPE) != 0
+    _ispointer(dt.name) || dt.flags & (_DTFLAG_REFERENCETO | _DTFLAG_TCCOMIFACEPTR) != 0
 
 """
     _build_type(lookup, typename, size, path; toplevel = false) -> PLCType
