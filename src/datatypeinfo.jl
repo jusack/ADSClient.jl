@@ -13,9 +13,8 @@
 # `subItems` entries of the same layout, each with its own entryLength. Further data up
 # to entryLength (type GUID, copy mask, method, attribute and enum information, selected
 # by flags) is skipped here: member layout, arrays, aliases and enums need none of it.
-# Tested against TwinCAT 3.1.4026 with a struct of elementary, STRING and ARRAY members;
-# entries of aliases, enums and nested types are unverified on hardware (the mock server
-# uses the same encoder).
+# Tested against TwinCAT 3.1.4026 with structs, function blocks, aliases, enums, BIT
+# members and arrays of structs.
 
 "Size of the fixed header of an `AdsDatatypeEntry` in bytes."
 const DATATYPE_ENTRY_HEADER_SIZE = 42
@@ -26,7 +25,6 @@ const _DTFLAG_BITVALUES = UInt32(0x0000_0020)
 const _DTFLAG_PROPITEM = UInt32(0x0000_0040)
 const _DTFLAG_TCCOMIFACEPTR = UInt32(0x0000_0400)
 const _DTFLAG_STATIC = UInt32(0x0002_0000)
-const _DTFLAG_PLCPOINTERTYPE = UInt32(0x0080_0000)
 
 # Limit for nested sub-item entries and for chains of type references (alias of an alias
 # of …); real type information stays far below it, broken information could otherwise

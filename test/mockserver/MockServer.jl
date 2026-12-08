@@ -81,6 +81,8 @@ Running mock server. Mutable fields for fault injection:
 - `max_sum_entries::Int`: a sum command with more sub-commands is rejected (0x70B)
 - `readwrite_hook`: `nothing` or `f(group, offset, result, data) -> (result, data)`;
   modifies every ReadWrite response (e.g. broken sum responses)
+- `symversion_error::UInt32`: ≠ 0: reading the symbol version fails with this code (as
+  TwinCAT answers 0x710 while a download is in progress)
 - `info_extra::Vector{UInt8}`: extra bytes at the end of every `AdsSymbolEntry`
 - `accept_close::Bool`: close new connections immediately after accepting them
 - broken responses: see [`inject!`](@ref); "black hole" (accepts, never responds):
@@ -116,6 +118,7 @@ mutable struct Server
     symbols::Dict{String,MockSymbol}
     handles::Dict{UInt32,MockSymbol}
     stale_handles::Set{UInt32}
+    gone_handles::Set{UInt32}       # handles of variables removed by `delete_online!`
     next_handle::UInt32
     next_symoffset::UInt32
     symversion::UInt8
@@ -131,6 +134,7 @@ mutable struct Server
     fragment_pause::Float64
     max_sum_entries::Int
     readwrite_hook::Any
+    symversion_error::UInt32
     info_extra::Vector{UInt8}
     accept_close::Bool
     fault::Symbol
@@ -174,10 +178,11 @@ function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
     _, lport = getsockname(listener)
     s = Server(netid, UInt16(port), String(devicename), version, listener, Int(lport),
                ReentrantLock(), ADSSTATE_RUN, 0x0000, zeros(UInt8, memsize),
-               Dict{String,MockSymbol}(), Dict{UInt32,MockSymbol}(), Set{UInt32}(),
+               Dict{String,MockSymbol}(), Dict{UInt32,MockSymbol}(), Set{UInt32}(), Set{UInt32}(),
                FIRST_HANDLE, UInt32(0x1000), 0x01,
                Any[], Task[], nothing, true, false,
-               0.0, false, 0, 0.001, 500, nothing, UInt8[], false, :none, 0, nothing, nothing,
+               0.0, false, 0, 0.001, 500, nothing, 0x00000000, UInt8[], false, :none, 0,
+               nothing, nothing,
                psk, 0x00, TLSFLAG_RESPONSE | TLSFLAG_AMS_ALLOWED, nothing, false,
                BeckhoffADS.SECURE_ADS_PSK_CIPHERS,
                0, 0, Vector{UInt8}[], 100, Vector{UInt8}[], String[], String[])
@@ -232,6 +237,7 @@ function restart!(s::Server; reset_handles::Bool = true)
         lock(s.lock) do
             empty!(s.handles)
             empty!(s.stale_handles)
+            empty!(s.gone_handles)
             s.next_handle = FIRST_HANDLE
         end
     end
@@ -408,6 +414,26 @@ Removes a variable from the symbol table (existing handles stay valid until
 """
 function remove_symbol!(s::Server, name::AbstractString)
     @lock s.lock delete!(s.symbols, lowercase(name))
+    return nothing
+end
+
+"""
+    delete_online!(server, name)
+
+Removes a variable as an online change does on TwinCAT 3.1.4026: the symbol version stays,
+accesses through existing handles of this variable return 0x703, all other handles stay
+valid.
+"""
+function delete_online!(s::Server, name::AbstractString)
+    lock(s.lock) do
+        sym = s.symbols[lowercase(name)]
+        delete!(s.symbols, lowercase(name))
+        for (h, x) in collect(s.handles)
+            x === sym || continue
+            delete!(s.handles, h)
+            push!(s.gone_handles, h)
+        end
+    end
     return nothing
 end
 
@@ -781,6 +807,7 @@ function handle_read(s::Server, group::UInt32, offset::UInt32, len::UInt32)
             return UInt32(0), _u32le(length(s.memory))
         elseif group == ADSIGRP_SYM_VALBYHND
             offset in s.stale_handles && return UInt32(ADSERR_DEVICE_SYMBOLVERSIONINVALID), UInt8[]
+            offset in s.gone_handles && return UInt32(ADSERR_DEVICE_INVALIDOFFSET), UInt8[]
             sym = get(s.handles, offset, nothing)
             sym === nothing && return UInt32(ADSERR_DEVICE_SYMBOLNOTFOUND), UInt8[]
             len <= length(sym.data) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
@@ -790,6 +817,7 @@ function handle_read(s::Server, group::UInt32, offset::UInt32, len::UInt32)
             sym === nothing && return UInt32(ADSERR_DEVICE_INVALIDOFFSET), UInt8[]
             return UInt32(0), sym.data[start:start+Int(len)-1]
         elseif group == ADSIGRP_SYM_VERSION
+            s.symversion_error == 0 || return s.symversion_error, UInt8[]
             len >= 1 || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
             return UInt32(0), UInt8[s.symversion]
         else
@@ -812,6 +840,7 @@ function handle_write(s::Server, group::UInt32, offset::UInt32, data::Vector{UIn
             return UInt32(0)
         elseif group == ADSIGRP_SYM_VALBYHND
             offset in s.stale_handles && return UInt32(ADSERR_DEVICE_SYMBOLVERSIONINVALID)
+            offset in s.gone_handles && return UInt32(ADSERR_DEVICE_INVALIDOFFSET)
             sym = get(s.handles, offset, nothing)
             sym === nothing && return UInt32(ADSERR_DEVICE_SYMBOLNOTFOUND)
             length(data) <= length(sym.data) || return UInt32(ADSERR_DEVICE_INVALIDSIZE)

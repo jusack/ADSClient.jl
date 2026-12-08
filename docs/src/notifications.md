@@ -58,10 +58,25 @@ subscription that cannot be registered again ends with the error, which is logge
 returned by [`subscription_error`](@ref) and thrown when iterating.
 
 A changed PLC program closes the connection, and every subscription ends with that error
-(see [Program changes](@ref)). While subscriptions by symbol name are open, the
-connection watches the controller's symbol version, so this happens without any other
-access.
+(see [Program changes](@ref)), once the connection notices it. On a download TwinCAT drops
+all notifications: the subscriptions receive no further samples and report no error. With
+`watch_program = true` on any subscription, the connection reads the symbol version every
+second and notices the change on its own; otherwise only the next access through a cached
+handle notices it.
 
-On-change and cyclic delivery and registration again after a reconnect have been tested
-against TwinCAT 3.1.4026 over Secure ADS. Registering many notifications in one request
-(sum command 0xF085) is not implemented.
+An online change keeps the symbol version, and a notification on a variable it deleted
+keeps delivering the last value without an error. With `watch_program = true`, the
+connection also checks the symbol information of every subscription by name every second:
+a deleted variable ends its subscription with `ADSError(0x710)`, a moved or retyped one
+with `ADSError(0x711)`; the connection and the other subscriptions continue.
+
+```julia
+sub = subscribe(plc, "MAIN.stStatus"; watch_program = true)
+```
+
+On-change and cyclic delivery, registration again after a reconnect, and the silent end
+of all notifications on a download have been tested against TwinCAT 3.1.4026 over Secure
+ADS, as has `watch_program` (a download ends the subscriptions within a second; an online
+change that adds a variable leaves them intact; after an online change that deleted a
+subscribed variable, its subscription ended with 0x710). Registering many
+notifications in one request (sum command 0xF085) is not implemented.

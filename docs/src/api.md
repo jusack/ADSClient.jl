@@ -138,6 +138,7 @@ PLCFixed
 PLCString
 PLCArray
 PLCStruct
+PLCBit
 PLCRaw
 parse_plctype
 plctype

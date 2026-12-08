@@ -204,6 +204,17 @@ end
 # TLSTransport
 # ---------------------------------------------------------------------------
 
+# Local NetId of a Secure ADS transport: the given one, or the local IPv4 address plus two
+# random bytes other than 1.1 (see the docstring of TLSTransport).
+function _psk_local_netid(sock::TCPSocket, local_netid)
+    local_netid === nothing || return _local_netid(sock, local_netid)
+    b = _local_netid(sock, nothing).b
+    while true
+        e, f = rand(UInt8), rand(UInt8)
+        (e, f) == (0x01, 0x01) || return AmsNetId((b[1], b[2], b[3], b[4], e, f))
+    end
+end
+
 """
     TLSTransport(host, tcp_port = SECURE_ADS_TCP_PORT; psk::PSK, local_netid = nothing,
                  local_port = rand(30000:32767), connect_timeout = 5,
@@ -216,12 +227,16 @@ for [`TCPTransport`](@ref).
 
 - `psk`: identity and key, see [`PSK`](@ref).
 - `local_netid`, `local_port`, `connect_timeout`, `max_frame_size`, `debug`: as for
-  `TCPTransport`. `connect_timeout` covers the TCP connection, the TLS handshake and the
-  `TlsConnectInfo` exchange together. With PSK the PLC needs no route, and `local_netid`
-  can be any NetId, but it must differ from the NetId of a TwinCAT installation on the
-  same computer (the default, the local IP address plus `.1.1`, usually equals it).
-  With the same NetId, TwinCAT on this computer cannot connect to the PLC again until
-  the PLC's TwinCAT runtime is restarted.
+  `TCPTransport`, except the default of `local_netid`. `connect_timeout` covers the TCP
+  connection, the TLS handshake and the `TlsConnectInfo` exchange together.
+- `local_netid`: with PSK the PLC needs no route, and the local NetId can be any NetId;
+  it identifies the connection on the PLC. Default (`nothing`): the local IPv4 address
+  plus two random bytes, never `.1.1`, chosen anew for every transport (an
+  [`ADSConnection`](@ref) keeps it across reconnects). A given NetId must be unique: if
+  TwinCAT on this computer has the same NetId (usually the local IP address plus `.1.1`),
+  it cannot connect to the PLC again until the PLC's TwinCAT runtime is restarted, and of
+  two connections with the same NetId, the older one receives no more responses
+  (TwinCAT 3.1.4026).
 - `tls_hostname`: name sent in `TlsConnectInfo` (at most 32 bytes of Windows-1252);
   default: the computer name, reduced to letters, digits, `-`, `_` and `.` and to 31
   characters.
@@ -297,7 +312,7 @@ function TLSTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = SE
     local t::TLSTransport
     try
         Sockets.nagle(sock, false)
-        laddr = AmsAddr(_local_netid(sock, local_netid), lport)
+        laddr = AmsAddr(_psk_local_netid(sock, local_netid), lport)
         rest = ctimeout - (time() - t0)
         rest > 0 || throw(ADSError(_WSA_TIMEDOUT, _ctx(where, "no connection within $(ctimeout) s")))
         request = TlsConnectInfo(0x0000, 0x01, 0x00, laddr.netid, hostname)

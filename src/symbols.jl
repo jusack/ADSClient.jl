@@ -17,12 +17,25 @@ const CLOSE_RELEASE_TIMEOUT = 1.0
 # Error codes of an access through a cached handle that mean the PLC no longer knows the
 # handle: 0x711 symbol version invalid (PLC program reloaded), 0x710 symbol not found and
 # 0x70C not found. Such an access closes the connection (see `_program_changed!`).
-# Unverified on hardware: which code TwinCAT reports for an invalid handle.
+# TwinCAT 3.1.4026 reports 0x711 both for a handle from before a download and for a handle
+# it never issued.
 const _STALE_CODES = (0x0711, 0x0710, 0x070C)
 _isstale(code::Integer) = code in _STALE_CODES
 
 _stale_detail(name::AbstractString, code::Integer) =
     string("access to ", name, " through its handle reported 0x", string(code; base = 16, pad = 4))
+
+# Code of an access through a cached handle whose variable an online change has deleted
+# (TwinCAT 3.1.4026; the symbol version stays the same and the other handles stay valid).
+const _GONE_CODE = 0x0703
+
+# Forgets the cached entry of `name` and returns the error for an access that found it
+# deleted: 0x710 (symbol not found), as a new access by name reports it.
+function _symbol_gone!(plc::ADSConnection, name::AbstractString, ctx::AbstractString)
+    @lock plc.lock delete!(plc.symcache, _symkey(name))
+    return ADSError(0x0710, string(ctx, ": the variable no longer exists in the PLC program ",
+                                   "(its handle reported 0x0703, e.g. after an online change)"))
+end
 
 # Errors attributable to a single symbol (device errors 0x700–0x73F).
 # Everything else (connection, timeout, router) affects the whole request.
@@ -277,13 +290,16 @@ function _release_handles(plc::ADSConnection, hs::Vector{UInt32}; kw...)
     return nothing
 end
 
-# Runs `f(entry)`; a stale code closes the connection (program change).
+# Runs `f(entry)`; a stale code closes the connection (program change), a deleted variable
+# drops its cache entry.
 function _with_symbol(f, plc::ADSConnection, name::AbstractString)
     e = _symentry(plc, name)
     try
         return f(e)
     catch err
-        (err isa ADSError && _isstale(err.code)) || rethrow()
+        err isa ADSError || rethrow()
+        err.code == _GONE_CODE && throw(_symbol_gone!(plc, name, err.context))
+        _isstale(err.code) || rethrow()
         throw(_program_changed!(plc, err.context, _stale_detail(name, err.code)))
     end
 end

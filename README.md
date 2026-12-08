@@ -7,9 +7,9 @@ runs wherever Julia runs.
 **Documentation:** <https://jusack.github.io/BeckhoffADS.jl/dev/>
 
 > **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
-> name, sum reads, reading and writing structs, and notifications have been tested
-> against TwinCAT 3.1.4026; everything else has only been tested against a mock
-> server and is **unverified on hardware**.
+> name, sum commands, reading and writing structs, enums, aliases and time types, and
+> notifications have been tested against TwinCAT 3.1.4026; everything else has only been
+> tested against a mock server and is **unverified on hardware**.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
@@ -85,16 +85,22 @@ datatypeinfo(plc, "ST_Axis")     # the controller's description of the type
   directly. Padding is written as zero. UNIONs, and structs with bytes their members do not
   describe (as in some function blocks), can be read but not written as a whole.
 - Bulk reads and writes and `SymbolGroup` handle structs like any other variable.
-- Members that are pointers, references or BIT, or whose type the controller does not
-  describe, are an `ArgumentError` naming the member; `read(plc, name, Vector{UInt8})`
+- BIT members are `Bool`; several BIT members can share a byte. A BIT member read by its
+  own name (`"MAIN.stFlags.bA"`) is a `Bool` as well.
+- Members that are pointers, references or interfaces, or whose type the controller does
+  not describe, are an `ArgumentError` naming the member; `read(plc, name, Vector{UInt8})`
   still returns the raw bytes. A variable whose own type the controller does not describe
-  (or a pointer) is read as raw bytes.
+  (or a pointer) is read as raw bytes. Static members (VAR_STAT) and properties are not
+  part of the value; a property with `{attribute 'monitoring' := 'call'}` can be read by its
+  own name.
 - The type information is fetched once per type and cached in the connection; the cache is
   discarded on reconnect.
 
-Status: reading and writing a struct with elementary, STRING and ARRAY members has been
-tested against TwinCAT 3.1.4026 over Secure ADS. Aliases, enums, nested structs,
-function blocks and arrays of structs are **unverified on hardware**.
+Status: tested against TwinCAT 3.1.4026 over Secure ADS: reading and writing structs
+with elementary, STRING, WSTRING, time and ARRAY members, nested structs, arrays of
+structs, multi-dimensional arrays, enums (INT and UDINT base, negative values), aliases
+(also of aliases), members of function blocks, and BIT members (within a struct and by
+their own name).
 
 ## Notifications
 
@@ -125,14 +131,21 @@ resolution; `timestamp = UInt64` gives the raw FILETIME). Each subscription buff
 (`BeckhoffADS.dropped_samples(sub)`) and reported in the log. After a reconnect,
 subscriptions are registered again automatically; a subscription that can no longer be
 registered ends with an error that is logged and thrown when iterating. A changed PLC
-program closes the connection, and every subscription ends with that error; while
-subscriptions by symbol name are open, the connection watches the controller's symbol
-version, so this happens without any other access. Details in the docstring of
-`subscribe`.
+program closes the connection, and every subscription ends with that error, once the
+connection notices it. On a download TwinCAT drops all notifications, so subscriptions
+fall silent without an error, and a notification on a variable that an online change
+deleted keeps delivering its last value. Pass `watch_program = true` to one subscription
+to have the connection check every second the symbol version (a download ends all
+subscriptions) and the symbol information of every subscription by name (a deleted,
+moved or retyped variable ends its subscription). Without it, only the next access
+through a cached handle notices a download. Details in the docstring of `subscribe`.
 
-Status: on-change and cyclic delivery and registration again after a reconnect have
-been tested against TwinCAT 3.1.4026 over Secure ADS. Noticing a program change is
-**unverified on hardware**.
+Status: on-change and cyclic delivery, registration again after a reconnect, and the
+silent end of all notifications on a download have been tested against TwinCAT 3.1.4026
+over Secure ADS, and `watch_program` ended the subscriptions within a second after a download.
+An online change that adds a variable leaves connection, handles and subscriptions intact.
+After an online change that deleted a subscribed variable, `watch_program` ended its
+subscription with 0x710 without delivering a stale value.
 
 ## Secure ADS (pre-shared key)
 
@@ -151,14 +164,15 @@ reconnect) works as without TLS. `PSK(identity, key::Vector{UInt8})` takes a raw
 provided by OpenSSL through OpenSSL_jll.
 
 With a pre-shared key the controller needs no route for this computer, and the local
-AMS NetId (`local_netid`) can be any NetId. It must differ from the NetId of a TwinCAT
-installation (e.g. XAE) on the same computer: the default, the local IP address plus
-`.1.1`, is usually that NetId too. If both use the same NetId, TwinCAT on this computer
-can no longer connect to the controller until the controller's TwinCAT runtime is
-restarted. Example: `ADSConnection(...; psk, local_netid = "192.168.0.20.1.2")`.
+AMS NetId (`local_netid`) can be any NetId. By default every connection gets the local IP
+address plus two random bytes (never `.1.1`), kept across its reconnects. A NetId given
+explicitly must be unique: if TwinCAT (e.g. XAE) on the same computer has the same NetId,
+usually the local IP address plus `.1.1`, it can no longer connect to the controller until
+the controller's TwinCAT runtime is restarted; of two connections with the same NetId,
+the older one receives no more responses.
 
 Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
-symbol name, sum read, writing a struct by symbol name, notifications, reconnect). That
+symbol name, sum commands, writing a struct by symbol name, notifications, reconnect). That
 controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and rejects the
 SHA-1 suites. Beckhoff does not document the exchange after the TLS handshake; it follows
 two open-source implementations (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
@@ -170,8 +184,8 @@ TwinCAT is reported to reject PSK connections that arrive in quick succession, s
 
 Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
 automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, structs, function
-blocks, enums and aliases from the controller's data type information, access by symbol
-name, sum commands, `SymbolGroup`, device notifications (`subscribe`).
+blocks, enums, aliases and BIT members from the controller's data type information, access
+by symbol name, sum commands, `SymbolGroup`, device notifications (`subscribe`).
 
 Still open:
 
@@ -181,8 +195,8 @@ Still open:
   listed as tested above. The affected places are marked "unverified on hardware" in the
   code.
 - Upload of the complete symbol and data type tables, UDP routes.
-- Struct members of type BIT, pointers and references; enum values by name; the
-  64-bit time types (LDATE, LDT, LTOD).
+- Pointers and references as struct members; enum values by name; the 64-bit time types
+  (LDATE, LDT, LTOD).
 - Registering many notifications in one request (sum command 0xF085).
 
 ## Tests

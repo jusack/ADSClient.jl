@@ -12,8 +12,8 @@
 # port but in a dict invoke id -> request; responses whose target address is not our own
 # AMS address are discarded (Beckhoff checks only the target port); the socket is read by
 # a dedicated task per connection instead of a thread.
-# Unverified on hardware: that TwinCAT always sets the target to exactly the source address
-# of the request.
+# TwinCAT 3.1.4026 (over Secure ADS) sets the target of a response to exactly the source
+# address of the request.
 
 """
     AbstractTransport
