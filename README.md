@@ -131,14 +131,21 @@ resolution; `timestamp = UInt64` gives the raw FILETIME). Each subscription buff
 (`BeckhoffADS.dropped_samples(sub)`) and reported in the log. After a reconnect,
 subscriptions are registered again automatically; a subscription that can no longer be
 registered ends with an error that is logged and thrown when iterating. A changed PLC
-program closes the connection, and every subscription ends with that error; while
-subscriptions by symbol name are open, the connection watches the controller's symbol
-version, so this happens without any other access. Details in the docstring of
-`subscribe`.
+program closes the connection, and every subscription ends with that error, once the
+connection notices it. On a download TwinCAT drops all notifications, so subscriptions
+fall silent without an error, and a notification on a variable that an online change
+deleted keeps delivering its last value. Pass `watch_program = true` to one subscription
+to have the connection check every second the symbol version (a download ends all
+subscriptions) and the symbol information of every subscription by name (a deleted,
+moved or retyped variable ends its subscription). Without it, only the next access
+through a cached handle notices a download. Details in the docstring of `subscribe`.
 
-Status: on-change and cyclic delivery and registration again after a reconnect have
-been tested against TwinCAT 3.1.4026 over Secure ADS. Noticing a program change is
-**unverified on hardware**.
+Status: on-change and cyclic delivery, registration again after a reconnect, and the
+silent end of all notifications on a download have been tested against TwinCAT 3.1.4026
+over Secure ADS, and `watch_program` ended the subscriptions within a second after a download.
+An online change that adds a variable leaves connection, handles and subscriptions intact.
+After an online change that deleted a subscribed variable, `watch_program` ended its
+subscription with 0x710 without delivering a stale value.
 
 ## Secure ADS (pre-shared key)
 
