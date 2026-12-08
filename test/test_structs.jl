@@ -191,6 +191,10 @@ end
         "t_ref" => T("T_Ref", "INT", 8; flags = 0x0000_0004),
         "st_bit" => T("ST_Bit", "", 1; subitems = [M("b0", "BIT", 1, 0)]),
         "st_bitflag" => T("ST_BitFlag", "", 1; subitems = [M("b0", "BOOL", 1, 0; flags = 0x20)]),
+        # TwinCAT sets 0x0080_0000 on a type that contains a pointer, not only on pointers
+        "st_withptr" => T("ST_WithPtr", "", 16; flags = 0x0880_0081, subitems = [
+            M("p", "POINTER TO INT", 8, 0; flags = 0x0888_0082), M("n", "INT", 2, 8)]),
+        "st_holder" => T("ST_Holder", "", 4; flags = 0x0880_0081, subitems = [M("x", "ST_Pt", 4, 0)]),
         "st_unknown" => T("ST_Unknown", "", 4; subitems = [M("u", "ST_Gone", 4, 0)]),
         "st_wrongsize" => T("ST_WrongSize", "", 4; subitems = [M("x", "INT", 4, 0)]),
         "st_outside" => T("ST_Outside", "", 4; subitems = [M("x", "DINT", 4, 2)]),
@@ -226,6 +230,9 @@ end
     @test_throws "MAIN.v.r: type \"T_Ref\": pointers and references" build("ST_Ref", 8)
     @test_throws "MAIN.v.b0: type \"BIT\": BIT members are not supported" build("ST_Bit", 1)
     @test_throws "MAIN.v.b0: type \"BOOL\": BIT members" build("ST_BitFlag", 1)
+    # Flag 0x0080_0000 alone is no pointer: the pointer member is named, a plain member is fine
+    @test_throws "MAIN.v.p: type \"POINTER TO INT\": pointers and references" build("ST_WithPtr", 16; toplevel = true)
+    @test build("ST_Holder", 4; toplevel = true) == PLCStruct([(:x, 0, pnt)], 4; name = "ST_Holder")
     @test_throws "MAIN.v.u: the PLC has no data type information for \"ST_Gone\"" build("ST_Unknown", 4)
     @test_throws "MAIN.v: the PLC has no data type information" build("ST_Nowhere", 6)
     @test_throws "MAIN.v.x: type \"INT\" has 2 bytes, the PLC reports 4" build("ST_WrongSize", 4)

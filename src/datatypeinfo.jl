@@ -26,7 +26,6 @@ const _DTFLAG_BITVALUES = UInt32(0x0000_0020)
 const _DTFLAG_PROPITEM = UInt32(0x0000_0040)
 const _DTFLAG_TCCOMIFACEPTR = UInt32(0x0000_0400)
 const _DTFLAG_STATIC = UInt32(0x0002_0000)
-const _DTFLAG_PLCPOINTERTYPE = UInt32(0x0080_0000)
 
 # Limit for nested sub-item entries and for chains of type references (alias of an alias
 # of …); real type information stays far below it, broken information could otherwise
