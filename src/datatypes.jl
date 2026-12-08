@@ -17,9 +17,8 @@
 const DATATYPEINFO_READLEN = 1024 * 1024
 
 # Device errors meaning "the PLC has no data type information for this name": not found
-# (0x710, 0x70C), and service or index group not supported (0x701, 0x702; controllers
-# without 0xF011).
-# Unverified on hardware: the codes TwinCAT returns for an unknown type name.
+# (0x710, as TwinCAT 3.1.4026 reports for an unknown type name; 0x70C), and service or
+# index group not supported (0x701, 0x702; controllers without 0xF011).
 const _NO_DTINFO_CODES = (0x0710, 0x070C, 0x0701, 0x0702)
 
 const _RE_POINTER = r"^(POINTER|REFERENCE)\s+TO\s"i
@@ -111,7 +110,6 @@ function _build_type(lookup, typename::AbstractString, size::Int, path::String,
         return _build_struct(lookup, dt, path, depth)
     elseif !isempty(dt.typename)
         # Alias or enum (the enum's base type; values are read as integers).
-        # Unverified on hardware: that TwinCAT reports the enum's base type here.
         return _build_type(lookup, dt.typename, size, path, false, depth + 1)
     elseif size == 0
         return PLCStruct((), 0; name = dt.name)       # empty struct

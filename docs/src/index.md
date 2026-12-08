@@ -47,8 +47,8 @@ close(plc)
 
 !!! warning "Status"
     The package is under development. Secure ADS with a pre-shared key, reading by symbol
-    name, sum reads, reading and writing structs, and notifications have been tested
-    against TwinCAT 3.1.4026. Everything else has only been tested against the mock server
+    name, sum commands, reading and writing structs, enums, aliases and time types, and
+    notifications have been tested against TwinCAT 3.1.4026. Everything else has only been tested against the mock server
     of the test suite.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG. "Beckhoff",

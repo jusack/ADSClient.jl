@@ -7,9 +7,9 @@ runs wherever Julia runs.
 **Documentation:** <https://jusack.github.io/BeckhoffADS.jl/dev/>
 
 > **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
-> name, sum reads, reading and writing structs, and notifications have been tested
-> against TwinCAT 3.1.4026; everything else has only been tested against a mock
-> server and is **unverified on hardware**.
+> name, sum commands, reading and writing structs, enums, aliases and time types, and
+> notifications have been tested against TwinCAT 3.1.4026; everything else has only been
+> tested against a mock server and is **unverified on hardware**.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
@@ -96,9 +96,11 @@ datatypeinfo(plc, "ST_Axis")     # the controller's description of the type
 - The type information is fetched once per type and cached in the connection; the cache is
   discarded on reconnect.
 
-Status: reading and writing a struct with elementary, STRING and ARRAY members has been
-tested against TwinCAT 3.1.4026 over Secure ADS. Aliases, enums, nested structs,
-function blocks and arrays of structs are **unverified on hardware**.
+Status: tested against TwinCAT 3.1.4026 over Secure ADS: reading and writing structs
+with elementary, STRING, WSTRING, time and ARRAY members, nested structs, arrays of
+structs, multi-dimensional arrays, enums (INT and UDINT base, negative values), aliases
+(also of aliases), members of function blocks, and BIT members (within a struct and by
+their own name).
 
 ## Notifications
 
@@ -162,7 +164,7 @@ can no longer connect to the controller until the controller's TwinCAT runtime i
 restarted. Example: `ADSConnection(...; psk, local_netid = "192.168.0.20.1.2")`.
 
 Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
-symbol name, sum read, writing a struct by symbol name, notifications, reconnect). That
+symbol name, sum commands, writing a struct by symbol name, notifications, reconnect). That
 controller negotiates PSK-AES256-CBC-SHA384 or PSK-AES128-CBC-SHA256 and rejects the
 SHA-1 suites. Beckhoff does not document the exchange after the TLS handshake; it follows
 two open-source implementations (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
