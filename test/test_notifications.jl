@@ -103,8 +103,8 @@ end
         @test r.len == 4 && r.mode == ADSTRANS_SERVERONCHA && r.cycletime == 100_000 && r.maxdelay == 0
         info = symbolinfo(plc, "MAIN.nCount")
         @test r.offset == info.offset
-        # The symbol version watch
-        @test any(r -> r.group == BeckhoffADS.ADSIGRP_SYM_VERSION && r.len == 1, reqs)
+        # No notification on the symbol version (it is polled on request, `watch_program`)
+        @test !any(r -> r.group == BeckhoffADS.ADSIGRP_SYM_VERSION, reqs)
 
         # Without callback, typed, raw FILETIME timestamps, cyclic
         s2 = subscribe(plc, "GVL.sName", String; mode = :cyclic, cycle_time = 0.02, timestamp = UInt64)
@@ -134,7 +134,7 @@ end
         @test_throws "mode must be :onchange or :cyclic" subscribe(plc, "MAIN.nCount"; mode = :often)
         @test_throws "timestamp must be DateTime or UInt64" subscribe(plc, "MAIN.nCount"; timestamp = Float64)
         @test_throws "buffer must be ≥ 1" subscribe(plc, "MAIN.nCount"; buffer = 0)
-        @test MockServer.notification_count(server) == 4   # three subscriptions and the watch
+        @test MockServer.notification_count(server) == 3   # three subscriptions
 
         # close: deletes on the device, idempotent, iteration ends after the buffered samples
         d0 = MockServer.notification_stats(server).deletes
@@ -150,7 +150,7 @@ end
         @test iterate(s2) === nothing
         @test_throws InvalidStateException take!(s2)
         close(s3)
-        # The watch is deleted once no symbol subscription is left
+        # All notifications are deleted
         @test MockSetup.waitfor(() -> MockServer.notification_count(server) == 0)
     finally
         close(plc)
@@ -181,7 +181,7 @@ end
         write(plc, 0x4020, 32, encode(PLCString(10), "hello"))
         @test next(str)[1] == "hello"
 
-        # No symbol subscription: no symbol version watch
+        # Three subscriptions, three notifications
         @test MockServer.notification_count(server) == 3
         e = MockSetup.catcherr(() -> subscribe(plc, 0x4020, 70000, 4))
         @test e isa ADSError && e.code == 0x703
@@ -342,7 +342,7 @@ end
     try
         with_logger(logger) do
             ch, f = NoteSetup.collector()
-            sub = subscribe(f, plc, "MAIN.n")
+            sub = subscribe(f, plc, "MAIN.n"; watch_program = true)
             raw = subscribe(plc, 0x4020, 0, 2)
             gone = subscribe(plc, "MAIN.gone", Int16)
             @test next(ch)[1] == 1 && next(raw)[1] == UInt8[0, 0] && next(gone)[1] == 3
@@ -356,7 +356,7 @@ end
             @test MockSetup.waitfor(() -> isregistered(sub) && isregistered(raw) && isregistered(gone))
             MockServer.set_value!(server, "MAIN.n", 2)
             @test next(ch)[1] == 2
-            @test MockSetup.waitfor(() -> MockServer.notification_count(server) == 4)
+            @test MockSetup.waitfor(() -> MockServer.notification_count(server) == 3)
 
             # Controller restart: handle numbers start over
             MockServer.stop!(server)
@@ -374,7 +374,7 @@ end
             @test next(ch)[1] == 3
             @test MockSetup.waitfor(() -> isregistered(sub) && isregistered(raw))
 
-            # New PLC program: the symbol version watch notices it and closes the
+            # New PLC program: polling the symbol version (watch_program) notices it and closes the
             # connection; every subscription, the raw one included, ends with its error
             MockServer.bump_symbol_version!(server)
             @test MockSetup.waitfor(() -> !isopen(plc) && !isopen(sub) && !isopen(gone) && !isopen(raw))
@@ -411,10 +411,130 @@ end
             @test MockSetup.waitfor(() -> !isregistered(sub))
             MockServer.bump_symbol_version!(server)
             MockServer.restart!(server)
-            # Noticed when the watch is registered on the new connection
+            # Noticed when the subscription is registered on the new connection
             @test MockSetup.waitfor(() -> !isopen(plc), 10)
             @test MockSetup.isprogramchange(subscription_error(sub))
         end
+    finally
+        close(plc)
+        close(server)
+    end
+end
+
+@testitem "Notifications: program change with and without watch_program" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
+    using BeckhoffADS: subscription_error
+    using Logging
+    MockServer = MockSetup.MockServer
+    server = MockServer.start()
+    MockServer.add_typed_symbol!(server, "MAIN.n", "DINT", 1)
+    try
+        with_logger(NullLogger()) do
+            # Without watch_program: nothing polls; the next access through a cached
+            # handle notices the change and ends the subscription
+            plc = MockSetup.connect(server)
+            sub = subscribe(plc, "MAIN.n")
+            @test NoteSetup.next(sub)[1] == 1
+            @test read(plc, "MAIN.n") == 1                  # caches the handle
+            MockServer.bump_symbol_version!(server)
+            sleep(1.5)
+            @test isopen(plc) && isopen(sub)
+            @test MockSetup.isprogramchange(MockSetup.catcherr(() -> read(plc, "MAIN.n")))
+            @test !isopen(plc) && MockSetup.isprogramchange(subscription_error(sub))
+            close(plc)
+
+            # watch_program on a subscription by IndexGroup/IndexOffset: polled as well
+            plc = MockSetup.connect(server)
+            raw = subscribe(plc, 0x4020, 0, 1; watch_program = true)
+            @test NoteSetup.next(raw)[1] == UInt8[0]
+            MockServer.bump_symbol_version!(server)
+            @test MockSetup.waitfor(() -> !isopen(plc) && !isopen(raw), 5)
+            @test MockSetup.isprogramchange(subscription_error(raw))
+            close(plc)
+
+            # During a download TwinCAT answers 0x710 for the symbol version: counts as a
+            # program change and ends every subscription, also those without watch_program
+            plc = MockSetup.connect(server)
+            sub = subscribe(plc, "MAIN.n"; watch_program = true)
+            raw = subscribe(plc, 0x4020, 0, 1)
+            @test NoteSetup.next(sub)[1] == 1 && NoteSetup.next(raw)[1] == UInt8[0]
+            server.symversion_error = 0x710
+            @test MockSetup.waitfor(() -> !isopen(plc) && !isopen(sub) && !isopen(raw), 5)
+            @test MockSetup.isprogramchange(subscription_error(sub))
+            @test MockSetup.isprogramchange(subscription_error(raw))
+            @test occursin("reading the symbol version failed with 0x0710",
+                           subscription_error(raw).context)
+            server.symversion_error = 0
+            close(plc)
+        end
+    finally
+        close(server)
+    end
+end
+
+@testitem "Online change: deleted and moved variables" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
+    using BeckhoffADS: subscription_error
+    using Logging
+    MockServer = MockSetup.MockServer
+    server = MockServer.start()
+    for (n, v) in (("MAIN.a", Int32(1)), ("MAIN.b", Int32(2)), ("MAIN.c", Int32(3)),
+                   ("MAIN.d", Int32(4)), ("MAIN.e", Int32(5)))
+        MockServer.add_typed_symbol!(server, n, "DINT", v)
+    end
+    plc = MockSetup.connect(server)
+    try
+        with_logger(NullLogger()) do
+            # One subscription with watch_program covers the connection
+            watch = subscribe(plc, 0x4020, 0, 1; watch_program = true)
+            sa = subscribe(plc, "MAIN.a")
+            sb = subscribe(plc, "MAIN.b")
+            @test NoteSetup.next(sa)[1] == 1 && NoteSetup.next(sb)[1] == 2
+
+            # Deleted by an online change: that subscription ends with 0x710, the rest go on
+            MockServer.delete_online!(server, "MAIN.a")
+            @test MockSetup.waitfor(() -> !isopen(sa), 5)
+            e = subscription_error(sa)
+            @test e isa ADSError && e.code == 0x710 && occursin("no longer exists", e.context)
+            @test isopen(plc) && isopen(sb) && isopen(watch)
+
+            # Moved (new address): ends with 0x711 naming both addresses
+            MockServer.remove_symbol!(server, "MAIN.b")
+            MockServer.add_typed_symbol!(server, "MAIN.b", "DINT", Int32(2))
+            @test MockSetup.waitfor(() -> !isopen(sb), 5)
+            e = subscription_error(sb)
+            @test e isa ADSError && e.code == 0x711 && occursin("has changed", e.context)
+            @test isopen(plc) && isopen(watch)
+            close(watch)
+
+            # Without watch_program a deleted variable goes unnoticed by its subscription
+            sc = subscribe(plc, "MAIN.c")
+            @test NoteSetup.next(sc)[1] == 3
+            MockServer.delete_online!(server, "MAIN.c")
+            sleep(1.5)
+            @test isopen(sc) && subscription_error(sc) === nothing
+            close(sc)
+        end
+
+        # Access through a cached handle of a deleted variable (0x703): 0x710, the cache
+        # entry is dropped, the connection stays open
+        @test read(plc, "MAIN.d") == 4
+        MockServer.delete_online!(server, "MAIN.d")
+        e = MockSetup.catcherr(() -> read(plc, "MAIN.d"))
+        @test e isa ADSError && e.code == 0x710 && occursin("0x0703", e.context)
+        e = MockSetup.catcherr(() -> read(plc, "MAIN.d"))        # resolved anew
+        @test e isa ADSError && e.code == 0x710 && !occursin("0x0703", e.context)
+        @test isopen(plc)
+        # The same in a bulk read and a bulk write
+        MockServer.add_typed_symbol!(server, "MAIN.f", "DINT", Int32(6))
+        @test read(plc, ["MAIN.e", "MAIN.f"]) == [5, 6]
+        MockServer.delete_online!(server, "MAIN.f")
+        v = read(plc, ["MAIN.e", "MAIN.f"]; onerror = :return)
+        @test v[1] == 5 && v[2] isa ADSError && v[2].code == 0x710 && occursin("0x0703", v[2].context)
+        MockServer.add_typed_symbol!(server, "MAIN.g", "DINT", Int32(7))
+        @test read(plc, "MAIN.g") == 7
+        MockServer.delete_online!(server, "MAIN.g")
+        w = write(plc, ["MAIN.e" => 8, "MAIN.g" => 9]; onerror = :return)
+        @test w[1] === nothing && w[2] isa ADSError && w[2].code == 0x710
+        @test read(plc, "MAIN.e") == 8 && isopen(plc)
     finally
         close(plc)
         close(server)
@@ -495,7 +615,7 @@ end
     plc = MockSetup.connect_tls(server; reconnect_delay = 0.2)
     try
         ch, f = NoteSetup.collector()
-        sub = subscribe(f, plc, "MAIN.n"; cycle_time = 0.01)
+        sub = subscribe(f, plc, "MAIN.n"; cycle_time = 0.01, watch_program = true)
         raw = subscribe(plc, 0x4020, 0, 1; mode = :cyclic, cycle_time = 0.02)
         @test next(ch)[1] == 1
         @test next(raw)[1] == UInt8[0]

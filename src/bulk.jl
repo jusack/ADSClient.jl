@@ -304,6 +304,8 @@ function _bulk_read!(out::AbstractVector, plc::ADSConnection, names::Vector{Stri
                 _is_decode_error(err) || rethrow()
                 _entry_data_error("read $(names[i])", err)
             end
+        elseif r.result == _GONE_CODE
+            out[i] = _symbol_gone!(plc, names[i], "read $(names[i])")
         else
             out[i] = ADSError(r.result, "read $(names[i])")
         end
@@ -395,7 +397,9 @@ function Base.write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractS
             end
             for (j, i) in enumerate(todo)
                 r = res[j].result
-                out[i] = r == 0 ? nothing : ADSError(r, "write $(ns[i])")
+                out[i] = r == 0 ? nothing :
+                         r == _GONE_CODE ? _symbol_gone!(plc, ns[i], "write $(ns[i])") :
+                         ADSError(r, "write $(ns[i])")
             end
         end
     end
