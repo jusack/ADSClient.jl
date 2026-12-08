@@ -412,7 +412,7 @@ end
             MockServer.bump_symbol_version!(server)
             MockServer.restart!(server)
             # Noticed when the subscription is registered on the new connection
-            @test MockSetup.waitfor(() -> !isopen(plc), 10)
+            @test MockSetup.waitfor(() -> !isopen(plc) && !isopen(sub), 10)
             @test MockSetup.isprogramchange(subscription_error(sub))
         end
     finally
