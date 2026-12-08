@@ -3,33 +3,30 @@
 #
 #   julia --project=. test/hardware/smoke_secure.jl        (from the repository root)
 #
-# Steps: connect, deviceinfo, state, optional symbol reads (BECKHOFF_ADS_SYMBOLS,
-# comma-separated, e.g. "MAIN.x,MAIN.y"), a sum read of those symbols, optional struct
-# reads (BECKHOFF_ADS_STRUCT_SYMBOLS, variables of a STRUCT type, e.g. "MAIN.stData") with
-# an optional unchanged write-back (BECKHOFF_ADS_STRUCT_WRITE=1), a timed loop with
-# latency statistics, a forced reconnect and optionally device notifications
-# (BECKHOFF_ADS_NOTIFY_SYMBOL) and optionally a check of the data consistency between ADS
-# accesses and PLC cycles (BECKHOFF_ADS_CONSISTENCY=1, see `consistency_steps`). Every step is reported as PASS or FAIL; the exit code is 1
-# if any step failed. The key, password and identity are never printed.
-#
-# Settings (environment): see README.md. Optional: BECKHOFF_ADS_SYMBOLS,
-# BECKHOFF_ADS_STRUCT_SYMBOLS, BECKHOFF_ADS_STRUCT_WRITE,
-# BECKHOFF_ADS_LOCAL_NETID, BECKHOFF_ADS_TCP_PORT (only passed on when set, so that the
-# default port is exercised otherwise), BECKHOFF_ADS_SMOKE_CYCLES (default 20),
-# BECKHOFF_ADS_SMOKE_HZ (default 2), BECKHOFF_ADS_RECONNECT_PAUSE (seconds before the
-# forced reconnect, default 5), BECKHOFF_ADS_DEBUG=1 (print stack traces),
-# BECKHOFF_ADS_NOTIFY_SYMBOL (symbol to subscribe to), BECKHOFF_ADS_NOTIFY_SECONDS
-# (observation time, default 5), BECKHOFF_ADS_NOTIFY_MODE (onchange or cyclic, default
-# onchange), BECKHOFF_ADS_NOTIFY_CYCLE_MS (cycle time, default 100),
-# BECKHOFF_ADS_CONSISTENCY=1 (consistency steps), BECKHOFF_ADS_CONSISTENCY_PREFIX (default
-# PRG_AdsSmoke, see plc/), BECKHOFF_ADS_CONSISTENCY_CYCLES (default 1000).
-#
-# Notification step: subscribes, counts the samples within the observation time and
-# reports the delay between the PLC's timestamp and the arrival here (this includes the
-# clock offset between the PLC and this machine), then forces a reconnect and waits for
-# the subscription to deliver again, then closes it.
+# The PLC needs the objects in test/hardware/plc (program PRG_AdsSmoke). The script asks
+# for the connection; Enter keeps the value of the environment variable (see README.md).
+# Steps: connect, deviceinfo, state, reads of
+# a counter and a struct and a sum read of both, the struct's type information and an
+# unchanged write-back, the data consistency between ADS accesses and PLC cycles, a timed
+# loop with latency statistics, device notifications (including delivery after a
+# reconnect) and a forced reconnect. Every step is reported as PASS or FAIL; the exit
+# code is 1 if any step failed. The key, password and identity are never printed.
 
 using BeckhoffADS
+
+# Symbols of PRG_AdsSmoke (test/hardware/plc)
+const PRG = "PRG_AdsSmoke"
+const COUNTER = "$PRG.nCount"        # +1 per PLC cycle
+const STRUCT = "$PRG.stData"         # constant, so writing it back changes nothing
+
+const PORT = 851                     # AMS port of PLC runtime 1
+const LOOP_CYCLES = 20               # timed loop: reads ...
+const LOOP_HZ = 2                    # ... per second
+const RECONNECT_PAUSE = 5            # s before each forced reconnect: TwinCAT may refuse
+                                     # PSK connections that follow each other quickly
+const NOTIFY_SECONDS = 5             # how long to collect notification samples
+const NOTIFY_CYCLE = 0.1             # s, cycle time of the notification
+const CONSISTENCY_CYCLES = 1000      # reads and writes per consistency step
 
 const SECRETS = String[]
 
@@ -47,24 +44,32 @@ function addsecret!(s::AbstractString; minlength = 1)
     return
 end
 
-function env_required(name)
-    v = strip(get(ENV, name, ""))
-    isempty(v) && error("environment variable $name is not set (see test/hardware/README.md)")
-    return String(v)
+# Asks for a setting on the terminal; Enter keeps the value of the environment variable
+# `var`. A secret is read without echo and its value is never shown. Without a terminal
+# (e.g. input from a pipe) the environment variable is used without asking.
+function ask(label, var; secret = false)
+    default = String(strip(get(ENV, var, "")))
+    stdin isa Base.TTY || return default
+    hint = isempty(default) ? "" : secret ? " [Enter: from $var]" : " [Enter: $default]"
+    v = if secret
+        buf = Base.getpass(label * hint)
+        s = read(buf, String)
+        Base.shred!(buf)
+        s
+    else
+        print(label, hint, ": ")
+        readline()
+    end
+    v = String(strip(v))
+    return isempty(v) ? default : v
 end
 
-env_optional(name) = (v = strip(get(ENV, name, "")); isempty(v) ? nothing : String(v))
-
-function env_number(name, default)
-    v = env_optional(name)
-    v === nothing && return default
-    x = tryparse(Float64, v)
-    (x === nothing || x <= 0) && error("environment variable $name must be a positive number, got \"$v\"")
-    return x
+function required(label, value)
+    isempty(value) && error("$label is required (see test/hardware/README.md)")
+    return value
 end
 
 const RESULTS = Tuple{String,Bool,String}[]
-const DEBUG = get(ENV, "BECKHOFF_ADS_DEBUG", "") == "1"
 
 """
     step(f, name) -> result of `f()` or `nothing` on failure
@@ -82,7 +87,7 @@ function step(f, name)
         push!(RESULTS, (name, true, msg))
         return res
     catch e
-        msg = redact(DEBUG ? sprint(showerror, e, catch_backtrace()) : sprint(showerror, e))
+        msg = redact(sprint(showerror, e))
         println("FAIL  ", msg)
         push!(RESULTS, (name, false, msg))
         return nothing
@@ -101,43 +106,33 @@ function latency_stats(ms::Vector{Float64})
 end
 
 function main()
-    identity = env_required("BECKHOFF_ADS_PSK_IDENTITY")
+    host = required("PLC address", ask("PLC address (IP or name)", "BECKHOFF_ADS_HOST"))
+    netid = required("PLC AMS NetId", ask("PLC AMS NetId", "BECKHOFF_ADS_NETID"))
+    lnid = ask("Local AMS NetId (empty: derived from the IP address)", "BECKHOFF_ADS_LOCAL_NETID")
+    identity = required("PSK identity", ask("PSK identity", "BECKHOFF_ADS_PSK_IDENTITY"; secret = true))
     addsecret!(identity; minlength = 4)
-    pw = get(ENV, "BECKHOFF_ADS_PSK_PASSWORD", "")
-    hx = strip(get(ENV, "BECKHOFF_ADS_PSK_HEX", ""))
-    isempty(pw) == isempty(hx) && error("set exactly one of BECKHOFF_ADS_PSK_PASSWORD and BECKHOFF_ADS_PSK_HEX")
+    pw = ask("PSK password (empty: enter the key as hex instead)", "BECKHOFF_ADS_PSK_PASSWORD";
+             secret = true)
+    hx = isempty(pw) ? ask("PSK key, 64 hex characters", "BECKHOFF_ADS_PSK_HEX"; secret = true) : ""
+    isempty(pw) && isempty(hx) && error("a PSK password or key is required (see test/hardware/README.md)")
     isempty(pw) || addsecret!(pw; minlength = 4)
     isempty(hx) || addsecret!(hx)
     psk = isempty(pw) ? PSK(identity, hex2bytes(hx)) : PSK(identity, pw)
 
-    host = env_required("BECKHOFF_ADS_HOST")
-    netid = env_required("BECKHOFF_ADS_NETID")
-    port = parse(Int, something(env_optional("BECKHOFF_ADS_PORT"), "851"))
     kw = Dict{Symbol,Any}(:host => host, :psk => psk)
-    tcp = env_optional("BECKHOFF_ADS_TCP_PORT")
-    tcp === nothing || (kw[:tcp_port] = parse(Int, tcp))
-    lnid = env_optional("BECKHOFF_ADS_LOCAL_NETID")
-    lnid === nothing || (kw[:local_netid] = lnid)
-    symbols = filter(!isempty, strip.(split(something(env_optional("BECKHOFF_ADS_SYMBOLS"), ""), ',')))
-    structs = filter(!isempty, strip.(split(something(env_optional("BECKHOFF_ADS_STRUCT_SYMBOLS"), ""), ',')))
-    struct_write = get(ENV, "BECKHOFF_ADS_STRUCT_WRITE", "") == "1"
-    cycles = round(Int, env_number("BECKHOFF_ADS_SMOKE_CYCLES", 20))
-    hz = env_number("BECKHOFF_ADS_SMOKE_HZ", 2)
-    pause = env_number("BECKHOFF_ADS_RECONNECT_PAUSE", 5)
+    isempty(lnid) || (kw[:local_netid] = lnid)
+    symbols = [COUNTER, STRUCT]
 
     println("BeckhoffADS Secure ADS smoke test")
     println("  package     : ", pkgdir(BeckhoffADS), " (version ", pkgversion(BeckhoffADS), ")")
     println("  Julia       : ", VERSION)
-    println("  target      : $netid:$port on $host, TCP port ", tcp === nothing ? "default (expected 8016)" : tcp)
-    println("  local NetId : ", something(lnid, "derived by the package"))
-    println("  symbols     : ", isempty(symbols) ? "none" : join(symbols, ", "))
-    println("  structs     : ", isempty(structs) ? "none" : join(structs, ", "),
-            struct_write ? " (with write-back)" : "")
-    println("  PSK         : ", isempty(pw) ? "from BECKHOFF_ADS_PSK_HEX" : "from identity and password", " (not shown)")
+    println("  target      : $netid:$PORT on $host, TCP port 8016 (default with a PSK)")
+    println("  local NetId : ", isempty(lnid) ? "derived by the package" : lnid)
+    println("  PSK         : ", isempty(pw) ? "key given as hex" : "from identity and password", " (not shown)")
     println()
 
     plc = step("connect") do
-        c = ADSConnection(netid, port; kw...)
+        c = ADSConnection(netid, PORT; kw...)
         c, "connected"
     end
     plc === nothing && return summary()
@@ -150,42 +145,25 @@ function main()
             s = state(plc)
             s, "ADS state $(s.ads), device state $(s.device)"
         end
-        for name in symbols
-            step("read $name") do
-                v = read(plc, name)
-                v, "$(short(v)) :: $(typeof(v))"
-            end
+        step("read $COUNTER") do
+            v = read(plc, COUNTER)
+            v, "$(short(v)) :: $(typeof(v))"
         end
-        if !isempty(symbols)
-            step("sum read ($(length(symbols)) symbols)") do
-                v = read(plc, symbols)
-                v, short(v)
-            end
+        step("sum read ($(length(symbols)) symbols)") do
+            v = read(plc, symbols)
+            v, short(v)
         end
-        for name in structs
-            struct_step(plc, name, struct_write)
-        end
-        if length(structs) > 1
-            step("sum read ($(length(structs)) structs)") do
-                v = read(plc, structs)
-                v == [read(plc, n) for n in structs] || error("sum read differs from single reads")
-                v, short(v)
-            end
-        end
-        if get(ENV, "BECKHOFF_ADS_CONSISTENCY", "") == "1"
-            prefix = something(env_optional("BECKHOFF_ADS_CONSISTENCY_PREFIX"), "PRG_AdsSmoke")
-            n = round(Int, env_number("BECKHOFF_ADS_CONSISTENCY_CYCLES", 1000))
-            consistency_steps(plc, prefix, n)
-        end
-        step("loop: $cycles cycles at $hz Hz") do
+        struct_steps(plc, STRUCT)
+        consistency_steps(plc, PRG, CONSISTENCY_CYCLES)
+        step("loop: $LOOP_CYCLES cycles at $LOOP_HZ Hz") do
             lat = Float64[]
             errors = String[]
-            period = 1 / hz
+            period = 1 / LOOP_HZ
             next = time()
-            for _ in 1:cycles
+            for _ in 1:LOOP_CYCLES
                 t0 = time()
                 try
-                    isempty(symbols) ? state(plc) : read(plc, symbols)
+                    read(plc, symbols)
                     push!(lat, (time() - t0) * 1000)
                 catch e
                     push!(errors, sprint(showerror, e))
@@ -193,14 +171,13 @@ function main()
                 next += period
                 sleep(max(0.0, next - time()))
             end
-            isempty(errors) || error("$(length(errors)) of $cycles cycles failed; first: $(errors[1]); " *
+            isempty(errors) || error("$(length(errors)) of $LOOP_CYCLES cycles failed; first: $(errors[1]); " *
                                      latency_stats(lat))
             lat, latency_stats(lat)
         end
-        notify_symbol = env_optional("BECKHOFF_ADS_NOTIFY_SYMBOL")
-        notify_symbol === nothing || notification_steps(plc, notify_symbol, pause)
+        notification_steps(plc, COUNTER)
         step("forced reconnect") do
-            sleep(pause)
+            sleep(RECONNECT_PAUSE)
             reconnect!(plc)
             s = state(plc)
             n = BeckhoffADS.reconnects(plc)
@@ -218,29 +195,28 @@ end
 # Arrival time as FILETIME (100 ns steps since 1601-01-01 UTC), like the PLC's timestamps.
 filetime_now() = round(UInt64, (time() + 11644473600.0) * 1e7)
 
-function notification_steps(plc, name, pause)
-    secs = env_number("BECKHOFF_ADS_NOTIFY_SECONDS", 5)
-    cycle_ms = env_number("BECKHOFF_ADS_NOTIFY_CYCLE_MS", 100)
-    mode = Symbol(something(env_optional("BECKHOFF_ADS_NOTIFY_MODE"), "onchange"))
-    mode in (:onchange, :cyclic) || error("BECKHOFF_ADS_NOTIFY_MODE must be onchange or cyclic")
+# Notification steps: subscribes on change, counts the samples within NOTIFY_SECONDS and
+# reports the delay between the PLC's timestamp and the arrival here (this includes the
+# clock offset between the PLC and this machine), then forces a reconnect and waits for
+# the subscription to deliver again, then closes it.
+function notification_steps(plc, name)
     lk = ReentrantLock()
     delays = Float64[]           # ms between the PLC's timestamp and the arrival
     values = Any[]
-    sub = step("subscribe $name ($mode, $(cycle_ms) ms)") do
-        s = subscribe(plc, name; mode, cycle_time = cycle_ms / 1000,
-                      timestamp = UInt64) do v, ft
+    sub = step("subscribe $name") do
+        s = subscribe(plc, name; cycle_time = NOTIFY_CYCLE, timestamp = UInt64) do v, ft
             arrival = filetime_now()
             lock(lk) do
                 push!(delays, (Float64(arrival) - Float64(ft)) / 1e4)
                 push!(values, v)
             end
         end
-        s, "subscribed"
+        s, "subscribed (on change, $(NOTIFY_CYCLE * 1000) ms)"
     end
     sub === nothing && return
     try
-        step("notifications for $secs s") do
-            sleep(secs)
+        step("notifications for $NOTIFY_SECONDS s") do
+            sleep(NOTIFY_SECONDS)
             n, d, first_v, last_v = lock(lk) do
                 length(values), copy(delays), get(values, 1, nothing), get(values, length(values), nothing)
             end
@@ -250,7 +226,7 @@ function notification_steps(plc, name, pause)
                "PLC timestamp to arrival: " * latency_stats(d)
         end
         step("notifications after reconnect") do
-            sleep(pause)
+            sleep(RECONNECT_PAUSE)
             n0 = lock(() -> length(values), lk)
             reconnect!(plc)
             t0 = time()
@@ -271,8 +247,7 @@ function notification_steps(plc, name, pause)
 end
 
 # Consistency steps: whether one ADS read or write of a block, and the entries of one sum
-# write, fall between two PLC cycles. They need the PLC variables listed in README.md
-# ("Consistency"), under `prefix`:
+# write, fall between two PLC cycles. Variables of PRG_AdsSmoke under `prefix`:
 # - `aCycle` (ARRAY[0..255] OF UDINT): the PLC writes the cycle counter to element 0 at
 #   the start of each cycle and to elements 1..255 at its end. A read with unequal
 #   elements overlapped a PLC cycle.
@@ -320,11 +295,10 @@ function consistency_steps(plc, prefix, n)
     return
 end
 
-# Struct steps: the type information, a read that must yield a NamedTuple (or an array of
-# them) and agree with the raw bytes in size, and optionally writing the value back
-# unchanged. The write-back puts the value read a moment earlier back into the PLC; run it
-# only on a variable the PLC program does not change in the meantime.
-function struct_step(plc, name, write_back)
+# Struct steps: the type information, a read that must yield a NamedTuple and agree with
+# the raw bytes in size, and writing the value back unchanged (PRG_AdsSmoke never changes
+# the struct, so the write-back puts the same value in place).
+function struct_steps(plc, name)
     info = step("symbolinfo $name") do
         si = symbolinfo(plc, name)
         si, "type $(si.typename), $(Int(si.size)) bytes"
@@ -336,14 +310,12 @@ function struct_step(plc, name, write_back)
     end
     v = step("read struct $name") do
         x = read(plc, name)
-        isnt = x isa NamedTuple || (x isa AbstractArray && eltype(x) <: NamedTuple)
-        isnt || error("expected a NamedTuple, got $(typeof(x)): $(short(x))")
+        x isa NamedTuple || error("expected a NamedTuple, got $(typeof(x)): $(short(x))")
         raw = read(plc, name, Vector{UInt8})
         length(raw) == info.size || error("raw read has $(length(raw)) bytes, symbol $(Int(info.size))")
         x, "$(short(x)) :: $(typeof(x))"
     end
     v === nothing && return
-    write_back || return
     step("write back $name") do
         write(plc, name, v)
         w = read(plc, name)
