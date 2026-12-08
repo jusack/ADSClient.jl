@@ -115,4 +115,23 @@
         return first.(MIXED_DEFS), Any[last.(MIXED_DEFS)...]
     end
 
+    # One round of requests over plain ADS and Secure ADS before any test: it compiles
+    # the server and client code, so that the first test of a run does not spend its
+    # timeout of 2 s on compilation.
+    let server = MockServer.start(), tls = MockServer.start(; psk = TEST_PSK)
+        MockServer.add_typed_symbol!(server, "MAIN.n", "INT", Int16(1))
+        MockServer.add_typed_symbol!(tls, "MAIN.n", "INT", Int16(1))
+        try
+            for plc in (connect(server; timeout = 60), connect_tls(tls; timeout = 60))
+                write(plc, 0x4020, 0, UInt8[1, 2])
+                read(plc, "MAIN.n")
+                read(plc, ["MAIN.n", "MAIN.n"])
+                close(plc)
+            end
+        finally
+            close(server)
+            close(tls)
+        end
+    end
+
 end

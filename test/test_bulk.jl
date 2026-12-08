@@ -7,9 +7,7 @@
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_symbol!(server, "A.b", "INT", 2; value = UInt8[0x05, 0x00])
-    # Often the first request of a test run, answered while the mock server still compiles:
-    # 10 s instead of 2 s. The test checks bytes, not timing.
-    plc = MockSetup.connect(server; timeout = 10)
+    plc = MockSetup.connect(server)
     payload() = MockServer.received_frames(server)[end][39:end]
     command() = MockServer.received_frames(server)[end][23:24]
     try
