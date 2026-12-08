@@ -48,6 +48,9 @@ characters use `BECKHOFF_ADS_PSK_HEX`.
 | `BECKHOFF_ADS_NOTIFY_SECONDS` | 5 | how long to collect notification samples |
 | `BECKHOFF_ADS_NOTIFY_MODE` | `onchange` | `onchange` or `cyclic` |
 | `BECKHOFF_ADS_NOTIFY_CYCLE_MS` | 100 | cycle time of the notification in ms |
+| `BECKHOFF_ADS_CONSISTENCY` | unset | `1`: consistency steps (see below) |
+| `BECKHOFF_ADS_CONSISTENCY_PREFIX` | `MAIN` | program or GVL that holds the variables of the consistency steps |
+| `BECKHOFF_ADS_CONSISTENCY_CYCLES` | 1000 | reads and writes per consistency step |
 | `BECKHOFF_ADS_DEBUG` | unset | `1`: print stack traces |
 
 **Local NetId.** With a pre-shared key the PLC needs no route for this machine, and
@@ -80,6 +83,44 @@ and the data type information of each listed variable, reads it (the result must
 `NamedTuple` or an array of them, with raw bytes matching the symbol size) and, with
 `BECKHOFF_ADS_STRUCT_WRITE=1`, writes it back unchanged. Use the write-back only for
 variables the PLC program does not change while the script runs.
+
+**Consistency.** With `BECKHOFF_ADS_CONSISTENCY=1`, the script checks whether a single
+ADS read or write of a block, and the entries of one sum write, fall between two PLC
+cycles. The PLC program needs these variables (in `MAIN` or the program/GVL named by
+`BECKHOFF_ADS_CONSISTENCY_PREFIX`):
+
+```iecst
+VAR
+    nCycle     : UDINT;
+    aCycle     : ARRAY[0..255] OF UDINT;
+    aWrite     : ARRAY[0..255] OF UDINT;
+    nWriteA, nWriteB : UDINT;
+    nTornWrite, nSplitSum, nOrderSum : UDINT;
+    i : INT;
+END_VAR
+
+// at the start of the cycle
+nCycle := nCycle + 1;
+aCycle[0] := nCycle;
+
+// ... rest of the program ...
+
+// at the end of the cycle
+FOR i := 1 TO 255 DO
+    IF aWrite[i] <> aWrite[0] THEN nTornWrite := nTornWrite + 1; EXIT; END_IF
+END_FOR
+IF nWriteA <> nWriteB THEN
+    IF nWriteA = nWriteB + 1 THEN nSplitSum := nSplitSum + 1;
+    ELSE nOrderSum := nOrderSum + 1; END_IF
+END_IF
+FOR i := 1 TO 255 DO aCycle[i] := nCycle; END_FOR
+```
+
+The script reads `aCycle` repeatedly (unequal elements: the read overlapped a cycle),
+writes `aWrite` with equal elements (the PLC counts cycles that see a partly written
+array) and writes `nWriteA` and `nWriteB` with the same value in one sum write, A before
+B. It fails on a torn read, a torn write or a sum write whose B arrived before A. A sum
+write that spans two cycles with its order kept is reported, not failed.
 
 Remove the secrets when done (or close the window):
 
