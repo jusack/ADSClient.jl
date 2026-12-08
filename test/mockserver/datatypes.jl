@@ -54,6 +54,17 @@ function handle_datatype_query(s::Server, readlen::UInt32, data::Vector{UInt8})
     return UInt32(0), entry
 end
 
+# All data type entries one after the other, sorted by name (ADSIGRP_SYM_DT_UPLOAD; called
+# under s.lock).
+function _datatype_table(s::Server)
+    io = IOBuffer()
+    t = _dtable(s)
+    for name in sort!(collect(keys(t)))
+        write(io, encode_datatype_entry(t[name][1]; extra = t[name][2]))
+    end
+    return take!(io)
+end
+
 # (size, alignment) of a type: codec types, arrays, and types in the table.
 function _layout(s::Server, typename::AbstractString, pack::Integer)
     pt = BeckhoffADS._parse_plctype(typename)

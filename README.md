@@ -7,8 +7,8 @@ runs wherever Julia runs.
 **Documentation:** <https://jusack.github.io/BeckhoffADS.jl/dev/>
 
 > **Status:** under development. Secure ADS with a pre-shared key, reading by symbol
-> name, sum commands, reading and writing structs, enums, aliases and time types, and
-> notifications have been tested against TwinCAT 3.1.4026; everything else has only been
+> name, sum commands, reading and writing structs, enums, aliases and time types, the
+> symbol and data type tables, and notifications have been tested against TwinCAT 3.1.4026; everything else has only been
 > tested against a mock server and is **unverified on hardware**.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
@@ -185,7 +185,8 @@ TwinCAT is reported to reject PSK connections that arrive in quick succession, s
 Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
 automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, structs, function
 blocks, enums, aliases and BIT members from the controller's data type information, access
-by symbol name, sum commands, `SymbolGroup`, device notifications (`subscribe`).
+by symbol name, sum commands, `SymbolGroup`, device notifications (`subscribe`), the
+symbol and data type tables (`symbols`, `datatypes`).
 
 Still open:
 
@@ -194,7 +195,7 @@ Still open:
 - Acceptance testing on hardware against a TwinCAT 3 controller beyond the parts
   listed as tested above. The affected places are marked "unverified on hardware" in the
   code.
-- Upload of the complete symbol and data type tables, UDP routes.
+- UDP routes.
 - Pointers and references as struct members; enum values by name; the 64-bit time types
   (LDATE, LDT, LTOD).
 - Registering many notifications in one request (sum command 0xF085).
