@@ -108,7 +108,7 @@ end
 function main()
     host = required("PLC address", ask("PLC address (IP or name)", "BECKHOFF_ADS_HOST"))
     netid = required("PLC AMS NetId", ask("PLC AMS NetId", "BECKHOFF_ADS_NETID"))
-    lnid = ask("Local AMS NetId (empty: derived from the IP address)", "BECKHOFF_ADS_LOCAL_NETID")
+    lnid = ask("Local AMS NetId (empty: random)", "BECKHOFF_ADS_LOCAL_NETID")
     identity = required("PSK identity", ask("PSK identity", "BECKHOFF_ADS_PSK_IDENTITY"; secret = true))
     addsecret!(identity; minlength = 4)
     pw = ask("PSK password (empty: enter the key as hex instead)", "BECKHOFF_ADS_PSK_PASSWORD";
@@ -127,7 +127,7 @@ function main()
     println("  package     : ", pkgdir(BeckhoffADS), " (version ", pkgversion(BeckhoffADS), ")")
     println("  Julia       : ", VERSION)
     println("  target      : $netid:$PORT on $host, TCP port 8016 (default with a PSK)")
-    println("  local NetId : ", isempty(lnid) ? "derived by the package" : lnid)
+    println("  local NetId : ", isempty(lnid) ? "random, chosen by the package" : lnid)
     println("  PSK         : ", isempty(pw) ? "key given as hex" : "from identity and password", " (not shown)")
     println()
 

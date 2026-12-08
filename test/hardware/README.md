@@ -40,11 +40,10 @@ If TwinCAT shows the key itself instead of a password, leave the password empty 
 the key. Key derivation from identity and password accepts ASCII only; for other
 characters enter the key.
 
-**Local NetId.** With a pre-shared key the PLC needs no route for this machine, and
-`BECKHOFF_ADS_LOCAL_NETID` can be any NetId. It must differ from the NetId of TwinCAT/XAE
-on this machine: if both use the same NetId, XAE can no longer connect to the PLC until
-the PLC's TwinCAT runtime is restarted. The default, the local IPv4 address plus `.1.1`,
-is usually that NetId, so set the variable, e.g. to the local address plus `.1.2`.
+**Local NetId.** Left empty, the package chooses a random local NetId (the local IPv4
+address plus two random bytes). A NetId given here must differ from the NetId of
+TwinCAT/XAE on this machine, usually the local address plus `.1.1`: with the same NetId,
+XAE can no longer connect to the PLC until the PLC's TwinCAT runtime is restarted.
 
 ## Running
 

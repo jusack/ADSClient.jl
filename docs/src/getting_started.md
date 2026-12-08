@@ -27,13 +27,11 @@ OpenSSL_jll, which Pkg installs automatically.
 using BeckhoffADS
 
 psk = PSK(ENV["PSK_IDENTITY"], ENV["PSK_PASSWORD"])
-plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk,
-                    local_netid = "192.168.0.20.1.2")
+plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
 ```
 
-With a pre-shared key the controller needs no route, and `local_netid` can be any AMS
-NetId. It must differ from the NetId of a TwinCAT installation (e.g. XAE) on the same
-computer; see [Connections](connections.md) for why.
+With a pre-shared key the controller needs no route; each connection gets a random local
+AMS NetId unless `local_netid` is given (see [Connections](connections.md)).
 
 ## Connecting with plain AMS/TCP
 
