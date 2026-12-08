@@ -37,8 +37,7 @@ runs and needs no TwinCAT installation on the client.
 using BeckhoffADS
 
 psk = PSK(ENV["PSK_IDENTITY"], ENV["PSK_PASSWORD"])
-plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk,
-                    local_netid = "192.168.0.20.1.2")
+plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
 
 n = read(plc, "MAIN.nCount")
 write(plc, "MAIN.rSetpoint", 12.5)

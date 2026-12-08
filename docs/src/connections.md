@@ -24,8 +24,7 @@ pre-shared key configured in the controller's TLS settings:
 
 ```julia
 psk = PSK(ENV["PSK_IDENTITY"], ENV["PSK_PASSWORD"])   # key = SHA-256(uppercase(identity) * password)
-plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk,
-                    local_netid = "192.168.0.20.1.2")
+plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
 ```
 
 [`PSK`](@ref)`(identity, key::Vector{UInt8})` takes a raw 32-byte key instead. `show`
@@ -40,11 +39,13 @@ With `psk`, the TCP port defaults to 8016; everything else works as without TLS.
 `tls_hostname` sets the host name sent to the controller (default: the computer name).
 
 **Local AMS NetId.** With a pre-shared key the controller needs no route for this
-computer, and `local_netid` can be any NetId. It must differ from the NetId of a TwinCAT
-installation (e.g. XAE) on the same computer. The default, the local IP address plus
-`.1.1`, is usually that NetId too. If both use the same NetId, TwinCAT on this computer
-can no longer connect to the controller until the controller's TwinCAT runtime is
-restarted.
+computer, and `local_netid` can be any NetId. By default every connection gets the local
+IP address plus two random bytes (never `.1.1`), kept across its reconnects, so that
+connections from several processes do not collide. A NetId given explicitly must be
+unique: if TwinCAT (e.g. XAE) on the same computer has the same NetId, usually the local
+IP address plus `.1.1`, it can no longer connect to the controller until the controller's
+TwinCAT runtime is restarted; of two connections with the same NetId, the older one
+receives no more responses (TwinCAT 3.1.4026).
 
 Tested against TwinCAT 3.1.4026, which negotiates PSK-AES256-CBC-SHA384 or
 PSK-AES128-CBC-SHA256 and rejects the SHA-1 suites. Certificate-based Secure ADS is not

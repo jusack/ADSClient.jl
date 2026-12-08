@@ -164,11 +164,12 @@ reconnect) works as without TLS. `PSK(identity, key::Vector{UInt8})` takes a raw
 provided by OpenSSL through OpenSSL_jll.
 
 With a pre-shared key the controller needs no route for this computer, and the local
-AMS NetId (`local_netid`) can be any NetId. It must differ from the NetId of a TwinCAT
-installation (e.g. XAE) on the same computer: the default, the local IP address plus
-`.1.1`, is usually that NetId too. If both use the same NetId, TwinCAT on this computer
-can no longer connect to the controller until the controller's TwinCAT runtime is
-restarted. Example: `ADSConnection(...; psk, local_netid = "192.168.0.20.1.2")`.
+AMS NetId (`local_netid`) can be any NetId. By default every connection gets the local IP
+address plus two random bytes (never `.1.1`), kept across its reconnects. A NetId given
+explicitly must be unique: if TwinCAT (e.g. XAE) on the same computer has the same NetId,
+usually the local IP address plus `.1.1`, it can no longer connect to the controller until
+the controller's TwinCAT runtime is restarted; of two connections with the same NetId,
+the older one receives no more responses.
 
 Status: tested against TwinCAT 3.1.4026 (connect, device info, state, reading by
 symbol name, sum commands, writing a struct by symbol name, notifications, reconnect). That
