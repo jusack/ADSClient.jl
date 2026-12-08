@@ -85,10 +85,14 @@ datatypeinfo(plc, "ST_Axis")     # the controller's description of the type
   directly. Padding is written as zero. UNIONs, and structs with bytes their members do not
   describe (as in some function blocks), can be read but not written as a whole.
 - Bulk reads and writes and `SymbolGroup` handle structs like any other variable.
-- Members that are pointers, references or BIT, or whose type the controller does not
-  describe, are an `ArgumentError` naming the member; `read(plc, name, Vector{UInt8})`
+- BIT members are `Bool`; several BIT members can share a byte. A BIT member read by its
+  own name (`"MAIN.stFlags.bA"`) is a `Bool` as well.
+- Members that are pointers, references or interfaces, or whose type the controller does
+  not describe, are an `ArgumentError` naming the member; `read(plc, name, Vector{UInt8})`
   still returns the raw bytes. A variable whose own type the controller does not describe
-  (or a pointer) is read as raw bytes.
+  (or a pointer) is read as raw bytes. Static members (VAR_STAT) and properties are not
+  part of the value; a property with `{attribute 'monitoring' := 'call'}` can be read by its
+  own name.
 - The type information is fetched once per type and cached in the connection; the cache is
   discarded on reconnect.
 
@@ -170,8 +174,8 @@ TwinCAT is reported to reject PSK connections that arrive in quick succession, s
 
 Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
 automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, structs, function
-blocks, enums and aliases from the controller's data type information, access by symbol
-name, sum commands, `SymbolGroup`, device notifications (`subscribe`).
+blocks, enums, aliases and BIT members from the controller's data type information, access
+by symbol name, sum commands, `SymbolGroup`, device notifications (`subscribe`).
 
 Still open:
 
@@ -181,8 +185,8 @@ Still open:
   listed as tested above. The affected places are marked "unverified on hardware" in the
   code.
 - Upload of the complete symbol and data type tables, UDP routes.
-- Struct members of type BIT, pointers and references; enum values by name; the
-  64-bit time types (LDATE, LDT, LTOD).
+- Pointers and references as struct members; enum values by name; the 64-bit time types
+  (LDATE, LDT, LTOD).
 - Registering many notifications in one request (sum command 0xF085).
 
 ## Tests

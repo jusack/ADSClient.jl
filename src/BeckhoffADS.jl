@@ -27,7 +27,7 @@ export subscribe, Subscription
                     "datetime_to_filetime, readwrite, timeout, timeout!, TCPTransport, " *
                     "AbstractTransport, request, local_address, set_notification_sink!, " *
                     "PLCPrimitive, PLCTimeType, PLCFixed, PLCType, PLCPrim, PLCString, PLCTime, " *
-                    "PLCArray, PLCStruct, PLCRaw, plc_sizeof, decode, encode, juliatype, plctype, " *
+                    "PLCArray, PLCStruct, PLCBit, PLCRaw, plc_sizeof, decode, encode, juliatype, plctype, " *
                     "parse_plctype, SymbolInfo, parse_symbol_entry, DataTypeInfo, parse_datatype_entry, " *
                     "sum_read, sum_write, " *
                     "sum_readwrite, SumResult, ADSBulkError, SUM_MAX_ENTRIES, SUM_MAX_BYTES, reconnects, " *

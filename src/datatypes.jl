@@ -40,10 +40,11 @@ the PLC has no information for the name). `path` names the variable or member in
 messages.
 
 Unsupported or inconsistent types are an `ArgumentError` naming `path` and the type:
-pointers and references, BIT members, types without information, types whose
-information has neither members, array dimensions nor a base type, and sizes that do not
-match. With `toplevel = true`, a pointer or a type without information yields
-`PLCRaw(size)` instead (raw access to a variable whose type is not described).
+pointers and references, types without information, types whose information has neither
+members, array dimensions nor a base type, and sizes that do not match. With
+`toplevel = true`, a pointer or a type without information yields `PLCRaw(size)` instead
+(raw access to a variable whose type is not described), and a variable of type BIT
+(a BIT member addressed by its name) is a `Bool`.
 """
 function _build_type(lookup, typename::AbstractString, size::Integer, path::AbstractString;
                      toplevel::Bool = false)
@@ -73,6 +74,9 @@ function _build_type(lookup, typename::AbstractString, size::Int, path::String,
         elem = _build_type(lookup, elemname, size ÷ n, path * "[]", false, depth + 1)
         return PLCArray(elem, dims; lower)
     end
+    # A BIT member addressed by its name ("GVL.st.bFlag") is bit-addressed (index group
+    # 0x4041) and transfers one byte, 0 or 1.
+    toplevel && size == 1 && uppercase(strip(typename)) == "BIT" && return PLCPrim{Bool}()
     if _ispointer(typename)
         toplevel && return PLCRaw(size)
         throw(ArgumentError("$path: type $(repr(String(typename))): pointers and " *
@@ -118,10 +122,10 @@ function _build_type(lookup, typename::AbstractString, size::Int, path::String,
     end
 end
 
-# Members of a struct or function block. Static members and properties are not part of the
-# instance's memory and are left out.
-# Unverified on hardware: whether TwinCAT reports such members (and BIT members) in the
-# sub-items with the flags used here.
+# Members of a struct or function block. Static members (flag 0x2_0000, offset
+# 0xFFFFFFFF) and properties (flag 0x40) are not part of the instance's memory and are left
+# out. A BIT member has flag 0x20 and its offset in bits (TwinCAT 3.1.4026: three BITs at
+# bit offsets 0, 1, 2, then an INT at byte offset 2).
 function _build_struct(lookup, dt::DataTypeInfo, path::String, depth::Int)
     fields = Tuple{Symbol,Int,PLCType}[]
     for sub in dt.subitems
@@ -129,8 +133,19 @@ function _build_struct(lookup, dt::DataTypeInfo, path::String, depth::Int)
         mpath = string(path, '.', sub.name)
         isempty(sub.name) && throw(ArgumentError(
             "$path: type $(repr(dt.name)) has a member without a name"))
-        (uppercase(strip(sub.typename)) == "BIT" || sub.flags & _DTFLAG_BITVALUES != 0) &&
-            throw(ArgumentError("$mpath: type $(repr(sub.typename)): BIT members are not supported"))
+        isbit = uppercase(strip(sub.typename)) == "BIT"
+        if isbit || sub.flags & _DTFLAG_BITVALUES != 0
+            (isbit && sub.flags & _DTFLAG_BITVALUES != 0 && sub.size == 1) ||
+                throw(ArgumentError("$mpath: type $(repr(sub.typename)), size $(Int(sub.size)), " *
+                                    "flags 0x$(string(sub.flags; base = 16)): a bit member " *
+                                    "must be of type BIT, size 1, with flag 0x20"))
+            byte, bit = divrem(Int(sub.offset), 8)
+            byte < Int(dt.size) || throw(ArgumentError(
+                "$mpath: BIT member at bit offset $(Int(sub.offset)) lies outside type " *
+                "$(repr(dt.name)) ($(Int(dt.size)) bytes)"))
+            push!(fields, (Symbol(sub.name), byte, PLCBit(bit)))
+            continue
+        end
         t = _build_type(lookup, sub.typename, Int(sub.size), mpath, false, depth + 1)
         Int(sub.offset) + Int(sub.size) <= Int(dt.size) || throw(ArgumentError(
             "$mpath: member ($(Int(sub.size)) bytes at offset $(Int(sub.offset))) lies " *

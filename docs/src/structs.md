@@ -26,9 +26,13 @@ datatypeinfo(plc, "ST_Axis")      # the controller's description of the type
 - UNIONs, and structs with bytes their members do not describe (as in some function
   blocks), can be read but not written as a whole.
 - Bulk reads and writes and `SymbolGroup` handle structs like any other variable.
-- Members that are pointers, references or BIT, or whose type the controller does not
-  describe, are an `ArgumentError` naming the member; `read(plc, name, Vector{UInt8})`
+- BIT members are `Bool` ([`PLCBit`](@ref)); several BIT members can share a byte. A BIT
+  member read by its own name (`"MAIN.stFlags.bA"`) is a `Bool` as well.
+- Members that are pointers, references or interfaces, or whose type the controller does
+  not describe, are an `ArgumentError` naming the member; `read(plc, name, Vector{UInt8})`
   still returns the raw bytes.
+- Static members (VAR_STAT) and properties are not part of the value; a property with
+  `{attribute 'monitoring' := 'call'}` can be read by its own name.
 
 For a type-stable read, pass the concrete `NamedTuple` type, which
 [`juliatype`](@ref) returns for the struct's type description.
@@ -36,8 +40,9 @@ For a type-stable read, pass the concrete `NamedTuple` type, which
 The type information is fetched once per type, by name ([`datatypeinfo`](@ref)), and
 cached in the connection until it reconnects or is closed.
 
-Reading and writing a struct with elementary, STRING and ARRAY members has been tested
-against TwinCAT 3.1.4026. Aliases, enums, nested structs, function blocks and arrays of
-structs have only been tested against the mock server. Not supported yet: members of type
-BIT, pointers and references, enum values by name, and the 64-bit time types LDATE, LDT
-and LTOD.
+Tested against TwinCAT 3.1.4026: reading and writing structs with elementary, STRING,
+WSTRING, time and ARRAY members, nested structs, arrays of structs, multi-dimensional
+arrays, enums (INT and UDINT base, negative values), aliases (also of aliases), members of
+function blocks, and BIT members (within a struct and by their own name). Not supported
+yet: pointers and references as members, enum values by
+name, and the 64-bit time types LDATE, LDT and LTOD.
