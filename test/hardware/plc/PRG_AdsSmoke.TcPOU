@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="PRG_AdsSmoke" Id="{174eb33d-0a1a-4e44-a82a-ff4beb90f01d}" SpecialFunc="None">
+    <Declaration><![CDATA[// Variables for test/hardware/smoke_secure.jl (see test/hardware/README.md). Call
+// PRG_AdsSmoke.Begin() first and PRG_AdsSmoke.Finish() last in every cycle of one task.
+PROGRAM PRG_AdsSmoke
+VAR
+    nCount : UDINT;                   // +1 per cycle: symbol reads and notifications
+    stData : ST_AdsSmoke := (         // struct steps; the program never changes it
+        bEnabled := TRUE,
+        byValue  := 16#2A,
+        nValue   := -1234,
+        diValue  := -123456,
+        udiValue := 123456,
+        rValue   := 12.5,
+        lrValue  := 1234.5678,
+        sText    := 'ADS-Test',
+        aValues  := [10, 20, 30, 40]);
+
+    // Consistency steps
+    nCycle     : UDINT;
+    aCycle     : ARRAY[0..255] OF UDINT;  // [0] in Begin, [1..255] in Finish := nCycle
+    aWrite     : ARRAY[0..255] OF UDINT;  // written by the script, all elements equal
+    nWriteA    : UDINT;                   // written by the script in one sum write, A before B
+    nWriteB    : UDINT;
+    nTornWrite : UDINT;                   // cycles with unequal elements in aWrite
+    nSplitSum  : UDINT;                   // cycles with A new and B old
+    nOrderSum  : UDINT;                   // cycles with B new and A old
+    i          : INT;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[]]></ST>
+    </Implementation>
+    <Action Name="Begin" Id="{208c6553-398a-47ac-8ab1-f68691418609}">
+      <Implementation>
+        <ST><![CDATA[nCycle := nCycle + 1;
+aCycle[0] := nCycle;
+nCount := nCount + 1;
+]]></ST>
+      </Implementation>
+    </Action>
+    <Action Name="Finish" Id="{611da178-2b51-4713-a9f1-5433ce3aeaa3}">
+      <Implementation>
+        <ST><![CDATA[FOR i := 1 TO 255 DO
+    IF aWrite[i] <> aWrite[0] THEN
+        nTornWrite := nTornWrite + 1;
+        EXIT;
+    END_IF
+END_FOR
+IF nWriteA <> nWriteB THEN
+    IF nWriteA = nWriteB + 1 THEN
+        nSplitSum := nSplitSum + 1;
+    ELSE
+        nOrderSum := nOrderSum + 1;
+    END_IF
+END_IF
+FOR i := 1 TO 255 DO
+    aCycle[i] := nCycle;
+END_FOR
+]]></ST>
+      </Implementation>
+    </Action>
+  </POU>
+</TcPlcObject>

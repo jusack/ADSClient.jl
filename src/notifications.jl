@@ -1,16 +1,16 @@
 # Device notifications: `subscribe`, `Subscription` and the per-connection state that routes
-# notification samples to subscriptions, registers them again after a reconnect and
-# closes the connection when the PLC's symbol version changes.
+# notification samples to subscriptions, registers them again after a reconnect and, on
+# request, closes the connection when the PLC's symbol version changes.
 #
 # Sources (descriptions in our own words, no code copied):
 # - Request, response and sample layouts, transmission modes: AdsDef.h of Beckhoff/ADS
 #   (MIT, commit 24e598a), see protocol.jl and constants.jl. Handing samples from the
 #   receiving task to a separate delivery stage through a handle table follows its
 #   NotificationDispatcher.
-# - Addressing a symbol through the IndexGroup/IndexOffset of its symbol information,
-#   watching ADSIGRP_SYM_VERSION with an on-change notification to detect a new PLC
-#   program, and registering subscriptions again after a reconnect: jisotalo/ads-client
-#   (MIT, commit 31b8404).
+# - Addressing a symbol through the IndexGroup/IndexOffset of its symbol information and
+#   registering subscriptions again after a reconnect: jisotalo/ads-client (MIT, commit
+#   31b8404). The symbol version is polled rather than watched with a notification:
+#   TwinCAT 3.1.4026 drops such a notification on a download like all others.
 #
 # Data flow: the transport's reader task decodes each DeviceNotification (command 8), looks
 # up the subscription of every sample by its notification handle and appends the raw
@@ -31,6 +31,9 @@ const SUBSCRIPTION_BUFFER = 1000
 
 # Interval (s) at which the supervisor checks the connection and pending registrations.
 const _SUPERVISOR_INTERVAL = 0.25
+# Interval (s) at which the supervisor reads the symbol version while a subscription with
+# `watch_program = true` is open.
+const _WATCH_INTERVAL = 1.0
 # Minimum interval (s) between two log messages about dropped samples or callback errors of
 # one subscription.
 const _LOG_INTERVAL = 10.0
@@ -52,11 +55,7 @@ mutable struct _Notifications
     inflight::Int
     const stash::Vector{Tuple{Int,UInt32,UInt64,Vector{UInt8}}}
     unknown::Int                            # samples for unknown handles or from another source
-    # Watch on ADSIGRP_SYM_VERSION (registered while symbol subscriptions are open).
-    verhandle::UInt32
-    vergen::Int                             # connection number of `verhandle`; 0: none
-    version::Int
-    verchanged::Bool
+    lastpoll::Float64                       # time() of the last symbol version poll
     supervisor::Union{Nothing,Task}
     suspended::Bool                         # connection loss has been logged
     closed::Bool                            # the connection has been closed
@@ -65,7 +64,7 @@ end
 _Notifications() = _Notifications(ReentrantLock(), ReentrantLock(), Base.Event(true), Any[],
                                   Dict{UInt32,Any}(), 0, 0,
                                   Tuple{Int,UInt32,UInt64,Vector{UInt8}}[], 0,
-                                  UInt32(0), 0, -1, false, nothing, false, false)
+                                  -Inf, nothing, false, false)
 
 _hub(plc::ADSConnection) = plc.notifications::_Notifications
 
@@ -102,6 +101,7 @@ mutable struct Subscription{T,TS}
     const plc::ADSConnection
     const desc::String                      # symbol name or "0xGGGG:0xOOOO"
     const bysymbol::Bool
+    const watch::Bool                       # `watch_program` keyword of `subscribe`
     const resolve::Any                      # (plc, gen) -> (group, offset, nbytes, decoder)
     const mode::UInt32
     const cycletime::UInt32                 # 100 ns
@@ -112,6 +112,7 @@ mutable struct Subscription{T,TS}
     const cond::Threads.Condition           # bound to `lock`; signals new samples and close
     const buf::Vector{Tuple{UInt64,Vector{UInt8},Any}}   # (FILETIME, data, decoder)
     decoder::Any                            # decoder of the current registration
+    reginfo::Any                            # SymbolInfo of the current registration (by name), else nothing
     open::Bool
     error::Any
     received::Int
@@ -127,13 +128,13 @@ mutable struct Subscription{T,TS}
     gen::Int
 end
 
-function Subscription{T,TS}(plc::ADSConnection, desc::AbstractString, bysymbol::Bool, resolve,
-                            mode::UInt32, cycletime::UInt32, maxdelay::UInt32, capacity::Int,
-                            callback) where {T,TS}
+function Subscription{T,TS}(plc::ADSConnection, desc::AbstractString, bysymbol::Bool,
+                            watch::Bool, resolve, mode::UInt32, cycletime::UInt32,
+                            maxdelay::UInt32, capacity::Int, callback) where {T,TS}
     lk = ReentrantLock()
-    return Subscription{T,TS}(plc, String(desc), bysymbol, resolve, mode, cycletime, maxdelay,
+    return Subscription{T,TS}(plc, String(desc), bysymbol, watch, resolve, mode, cycletime, maxdelay,
                               capacity, callback, lk, Threads.Condition(lk),
-                              Tuple{UInt64,Vector{UInt8},Any}[], nothing, true, nothing,
+                              Tuple{UInt64,Vector{UInt8},Any}[], nothing, nothing, true, nothing,
                               0, 0, 0, -Inf, 0, 0, -Inf, nothing, UInt32(0), 0)
 end
 
@@ -143,7 +144,8 @@ end
 
 """
     subscribe(f, plc, name::AbstractString; mode = :onchange, cycle_time = Millisecond(100),
-              max_delay = 0, buffer = SUBSCRIPTION_BUFFER, timestamp = DateTime) -> Subscription
+              max_delay = 0, buffer = SUBSCRIPTION_BUFFER, timestamp = DateTime,
+              watch_program = false) -> Subscription
     subscribe(f, plc, name::AbstractString, T::Type; kwargs...) -> Subscription{T}
     subscribe(f, plc, group::Integer, offset::Integer, n::Integer; kwargs...) -> Subscription{Vector{UInt8}}
     subscribe(f, plc, group::Integer, offset::Integer, T::Type; kwargs...) -> Subscription{T}
@@ -173,6 +175,11 @@ or decoded as a [`PLCFixed`](@ref) type `T` or a type description `pt`.
 - `timestamp`: `DateTime` (UTC, millisecond resolution; finer parts of the device
   timestamp are truncated) or `UInt64` (the raw FILETIME: 100 ns steps since 1601-01-01
   UTC, see [`filetime_to_datetime`](@ref)).
+- `watch_program`: `true` makes the connection check the PLC program every second while
+  this subscription is open: it reads the symbol version (a download ends all
+  subscriptions) and the symbol information of every subscription by name (an online
+  change that deletes, moves or retypes such a variable ends that subscription). See
+  "Lifetime". One such subscription covers the whole connection.
 
 The device's timestamp is the time at which it took the sample. The device sends the
 current value right after registering in both modes.
@@ -206,10 +213,20 @@ reconnects by itself (with `reconnect = true`, honoring `reconnect_delay`) when 
 lost, also if no other call is made; samples during the interruption are lost. Losing and
 restoring the connection is logged.
 
-A changed PLC program closes the connection (see [`ADSConnection`](@ref), "Program
-changes"), and every subscription ends with that error. While subscriptions by symbol
-name are open, the connection watches the PLC's symbol version (`ADSIGRP_SYM_VERSION`),
-so the change is noticed without any other access.
+A changed PLC program closes the connection once the connection notices it (see
+[`ADSConnection`](@ref), "Program changes"), and every subscription ends with that error.
+A program change while disconnected is noticed when a subscription by symbol name is
+registered again. On a download while connected, TwinCAT drops all notifications: the
+subscriptions receive no further samples and report no error until the connection
+notices the change, which it does within about a second only while a subscription with
+`watch_program = true` is open, and otherwise on the next access through a cached handle.
+
+An online change keeps the symbol version and the connection. A notification on a
+variable that the online change deleted keeps delivering the last value from the old
+address, without an error. While a subscription with `watch_program = true` is open, a
+subscription by name whose variable no longer exists ends within about a second with
+`ADSError(0x710)`, and one whose variable has a different address, size or type with
+`ADSError(0x711)`; the connection and the other subscriptions continue.
 
 If registering again fails with an error other than a connection error or timeout, the
 subscription ends: the error is logged, [`subscription_error`](@ref) returns it,
@@ -222,8 +239,12 @@ TwinCAT limits the number of notifications per connection and recommends using t
 sparingly; the limit depends on the TwinCAT version (see Beckhoff Infosys). This package
 enforces no limit; a registration beyond the device's limit fails with its error.
 Tested against TwinCAT 3.1.4026 over Secure ADS: on-change and cyclic delivery, the
-initial sample, and registration again after a reconnect. Unverified on hardware: the
-symbol version watch.
+initial sample, registration again after a reconnect, noticing a symbol version that
+changed before `subscribe`, and the silent end of all notifications on a download.
+`watch_program` noticed a download within a second; an online change that adds a variable
+leaves the subscriptions intact; after an online change that deleted a subscribed variable,
+its subscription ended with 0x710 without delivering a stale value. Unverified on hardware:
+a moved or retyped variable.
 """
 function subscribe end
 
@@ -401,7 +422,7 @@ function _symbol_resolver(name::String, T)
         e = _SymEntry(info::SymbolInfo, _symbol_ptype(plc, info, gen), nothing, gen)
         pt = T === nothing ? _ptype(e) : _ptype_for(T, e)
         n = plc_sizeof(pt)
-        return info.group, info.offset, n, _SampleDecoder(pt, n, plc.string_encoding, name)
+        return info.group, info.offset, n, _SampleDecoder(pt, n, plc.string_encoding, name), info
     end
 end
 
@@ -412,7 +433,7 @@ function _subscribe_raw(plc::ADSConnection, f, group::Integer, offset::Integer, 
     n > 0 || throw(ArgumentError("notification length must be > 0"))
     desc = string("0x", string(g; base = 16, pad = 4), ":0x", string(o; base = 16))
     dec = _SampleDecoder(pt, n, plc.string_encoding, desc)
-    return _subscribe(plc, f, desc, false, (_, _) -> (g, o, n, dec), juliatype(pt); kw...)
+    return _subscribe(plc, f, desc, false, (_, _) -> (g, o, n, dec, nothing), juliatype(pt); kw...)
 end
 
 function _subscribe(plc::ADSConnection, f, desc::String, bysymbol::Bool, resolve, ::Type{T};
@@ -420,12 +441,13 @@ function _subscribe(plc::ADSConnection, f, desc::String, bysymbol::Bool, resolve
                     cycle_time::Union{Real,Dates.FixedPeriod} = Millisecond(100),
                     max_delay::Union{Real,Dates.FixedPeriod} = 0,
                     buffer::Integer = SUBSCRIPTION_BUFFER,
-                    timestamp::Type = DateTime) where {T}
+                    timestamp::Type = DateTime,
+                    watch_program::Bool = false) where {T}
     timestamp === DateTime || timestamp === UInt64 ||
         throw(ArgumentError("timestamp must be DateTime or UInt64, got $timestamp"))
     buffer >= 1 || throw(ArgumentError("buffer must be ≥ 1: $buffer"))
     ctx = "subscribe $desc"
-    sub = Subscription{T,timestamp}(plc, desc, bysymbol, resolve, _transmode(mode),
+    sub = Subscription{T,timestamp}(plc, desc, bysymbol, watch_program, resolve, _transmode(mode),
                                     _units100ns(cycle_time, "cycle_time"),
                                     _units100ns(max_delay, "max_delay"), Int(buffer), f)
     gen = _ensure_connected(plc, ctx)
@@ -442,7 +464,7 @@ function _subscribe(plc::ADSConnection, f, desc::String, bysymbol::Bool, resolve
             end
         end
         try
-            bysymbol && hub.vergen != gen && _register_watch!(plc, hub, gen)
+            (bysymbol || watch_program) && _check_symversion!(plc, gen, ctx)
             _register!(plc, hub, sub, gen)
         catch
             _mark_closed!(sub, nothing)
@@ -519,12 +541,12 @@ end
 function _register!(plc::ADSConnection, hub::_Notifications, sub::Subscription, gen::Int)
     @lock(hub.lock, sub.gen) == gen && return true
     isopen(sub) || return false
-    group, offset, n, dec = sub.resolve(plc, gen)
+    group, offset, n, dec, info = sub.resolve(plc, gen)
     payload = encode_add_notification_request(group, offset, n, sub.mode, sub.maxdelay,
                                               sub.cycletime)
     h = _add!(plc, hub, gen, payload, "subscribe $(sub.desc)") do handle
         ok = lock(sub.lock) do
-            sub.open && (sub.decoder = dec; true)
+            sub.open && (sub.decoder = dec; sub.reginfo = info; true)
         end
         ok || return false
         hub.active[handle] = sub
@@ -533,23 +555,6 @@ function _register!(plc::ADSConnection, hub::_Notifications, sub::Subscription, 
         return true
     end
     return h !== nothing
-end
-
-# Registers the on-change watch on the symbol version on connection `gen`, after checking
-# the version on this connection (a program change while disconnected closes the
-# connection here). Every sample of the watch, including the first one, is compared with
-# the connection's version by the supervisor.
-function _register_watch!(plc::ADSConnection, hub::_Notifications, gen::Int)
-    ctx = "subscriptions: watch symbol version"
-    _check_symversion!(plc, gen, ctx)
-    payload = encode_add_notification_request(ADSIGRP_SYM_VERSION, 0, 1, ADSTRANS_SERVERONCHA, 0, 0)
-    _add!(plc, hub, gen, payload, ctx) do handle
-        hub.verhandle = handle
-        hub.vergen = gen
-        hub.verchanged = false
-        return true
-    end
-    return nothing
 end
 
 # DeleteDeviceNotification on connection `gen`. A connection error means that the device
@@ -640,10 +645,6 @@ end
 # Hands one sample to its subscription (call under hub.lock).
 function _route!(hub::_Notifications, gen::Int, handle::UInt32, ft::UInt64, data::Vector{UInt8})
     if gen == hub.gen
-        if hub.vergen == gen && handle == hub.verhandle
-            _version_sample!(hub, data)
-            return nothing
-        end
         sub = get(hub.active, handle, nothing)
         if sub !== nothing
             _push!(sub, ft, data)
@@ -655,14 +656,6 @@ function _route!(hub::_Notifications, gen::Int, handle::UInt32, ft::UInt64, data
     else
         hub.unknown += 1
     end
-    return nothing
-end
-
-function _version_sample!(hub::_Notifications, data::Vector{UInt8})
-    isempty(data) && throw(ProtocolError("symbol version notification without data"))
-    hub.version = Int(first(data))
-    hub.verchanged = true
-    notify(hub.event)
     return nothing
 end
 
@@ -770,7 +763,7 @@ function _supervise(plc::ADSConnection, hub::_Notifications)
                 _maintain!(plc, hub)
             end
             stop = lock(hub.lock) do
-                isempty(hub.subs) && hub.vergen == 0 || hub.closed || return false
+                isempty(hub.subs) || hub.closed || return false
                 hub.supervisor = nothing
                 return true
             end
@@ -799,10 +792,7 @@ function _maintain!(plc::ADSConnection, hub::_Notifications)
     subs, closed = @lock hub.lock (copy(hub.subs), hub.closed)
     closed && return nothing
     if !isconnected(plc)
-        if isempty(subs)
-            @lock hub.lock hub.vergen = 0     # the watch ended with the connection
-            return nothing
-        end
+        isempty(subs) && return nothing
         if !hub.suspended
             hub.suspended = true
             @warn "BeckhoffADS: connection to $(plc.target) lost; $(length(subs)) subscription(s) " *
@@ -827,29 +817,80 @@ function _maintain!(plc::ADSConnection, hub::_Notifications)
     return nothing
 end
 
-function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{Any}, gen::Int)
-    @lock hub.lock _switch_gen!(hub, gen)
-    symsubs = filter(s -> s.bysymbol, subs)
-    # A sample of the symbol version watch: compare with the connection's version.
-    changed, v = lock(hub.lock) do
-        c = hub.verchanged && hub.vergen == gen
-        hub.verchanged = false
-        c, hub.version
+# Reads the symbol version on connection `gen`; `false` if the PLC program has changed
+# and the connection is closed. A device error counts as a program change: TwinCAT
+# 3.1.4026 answers 0x710 while a download is in progress.
+function _poll_symversion!(plc::ADSConnection, gen::Int)
+    ctx = "subscriptions: watch the PLC program"
+    try
+        _check_symversion!(plc, gen, ctx; always = true)
+    catch e
+        _transient(e) && rethrow()
+        isopen(plc) || return false
+        e isa ADSError || rethrow()
+        _program_changed!(plc, ctx, string("reading the symbol version failed with 0x",
+                                           string(e.code; base = 16, pad = 4)))
+        return false
     end
-    if changed
-        old = @lock plc.lock plc.symversion
-        if old >= 0 && v != old
-            _program_changed!(plc, "subscriptions", "symbol version $old -> $v")
-            return nothing
+    return true
+end
+
+# Fetches the current symbol information of the open subscriptions by name in one sum
+# command (bypassing the cache) and ends each subscription whose variable no longer exists
+# or has a different address, size or type than at its registration. An online change
+# keeps the symbol version, and a notification on a deleted variable keeps delivering the
+# last value from its old address (TwinCAT 3.1.4026).
+function _check_symbols!(plc::ADSConnection, subs::Vector{Any}, gen::Int)
+    syms = Any[]
+    olds = SymbolInfo[]
+    for s in subs
+        s.bysymbol || continue
+        old = @lock s.lock (s.open ? s.reginfo : nothing)
+        old === nothing && continue
+        push!(syms, s)
+        push!(olds, old)
+    end
+    isempty(syms) && return nothing
+    n = length(syms)
+    infos, _ = _fetch_many(plc, String[s.desc for s in syms], fill(true, n), fill(false, n);
+                           conngen = gen)
+    for (s, old, new) in zip(syms, olds, infos)
+        ctx = "subscription $(s.desc)"
+        if new isa ADSError
+            err = new.code == 0x0710 ?
+                ADSError(0x0710, "$ctx: the variable no longer exists in the PLC program") :
+                ADSError(new.code, "$ctx: checking the variable: $(new.context)")
+            _fail!(s, err)
+        elseif (new.group, new.offset, new.size, uppercase(new.typename)) !=
+               (old.group, old.offset, old.size, uppercase(old.typename))
+            _fail!(s, ADSError(0x0711, string(ctx, ": the variable has changed in the PLC ",
+                "program (", old.typename, " at 0x", string(old.group; base = 16), ":0x",
+                string(old.offset; base = 16), ", ", Int(old.size), " bytes -> ", new.typename,
+                " at 0x", string(new.group; base = 16), ":0x", string(new.offset; base = 16),
+                ", ", Int(new.size), " bytes); subscribe again")))
         end
     end
-    if !isempty(symsubs) && hub.vergen != gen
+    return nothing
+end
+
+function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{Any}, gen::Int)
+    @lock hub.lock _switch_gen!(hub, gen)
+    # Symbol version: every _WATCH_INTERVAL while a subscription asks for `watch_program`,
+    # otherwise once per connection for subscriptions by name (a program change while
+    # disconnected). A change closes the connection, which ends all subscriptions. With
+    # `watch_program`, the subscribed variables are checked as well (online change).
+    if any(s -> s.watch, subs) && time() - hub.lastpoll >= _WATCH_INTERVAL
+        hub.lastpoll = time()
+        _poll_symversion!(plc, gen) || return nothing
+        _check_symbols!(plc, subs, gen)
+    elseif any(s -> s.bysymbol || s.watch, subs)
         try
-            _register_watch!(plc, hub, gen)
+            _check_symversion!(plc, gen, "subscriptions")
         catch e
             _transient(e) && rethrow()
-            for s in symsubs
-                _fail!(s, e)
+            isopen(plc) || return nothing           # program change: connection closed
+            for s in subs
+                (s.bysymbol || s.watch) && _fail!(s, e)
             end
         end
     end
@@ -864,18 +905,6 @@ function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{An
     if hub.suspended && !isempty(subs)
         hub.suspended = false
         @info "BeckhoffADS: connection to $(plc.target) re-established; subscriptions registered again"
-    end
-    # No symbol subscription left: the watch is no longer needed.
-    h, vg = @lock hub.lock (hub.verhandle, hub.vergen)
-    if isempty(symsubs) && vg != 0
-        @lock hub.lock hub.vergen = 0
-        vg == gen || return nothing
-        try
-            _delete_notification(plc, h, gen, "subscriptions: delete symbol version watch")
-        catch e
-            e isa ADSError || rethrow()
-            @warn "BeckhoffADS: deleting the symbol version watch failed" exception = e
-        end
     end
     return nothing
 end
@@ -893,15 +922,11 @@ function _close_subscriptions!(plc::ADSConnection, t::AbstractTransport, gen::In
         s = copy(hub.subs)
         empty!(hub.subs)
         hs = UInt32[]
-        if hub.gen == gen
-            append!(hs, keys(hub.active))
-            hub.vergen == gen && push!(hs, hub.verhandle)
-        end
+        hub.gen == gen && append!(hs, keys(hub.active))
         for x in values(hub.active)
             x.gen = 0
         end
         empty!(hub.active)
-        hub.vergen = 0
         s, hs
     end
     reason = @lock plc.lock plc.closereason

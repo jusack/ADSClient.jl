@@ -37,8 +37,7 @@ runs and needs no TwinCAT installation on the client.
 using BeckhoffADS
 
 psk = PSK(ENV["PSK_IDENTITY"], ENV["PSK_PASSWORD"])
-plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk,
-                    local_netid = "192.168.0.20.1.2")
+plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
 
 n = read(plc, "MAIN.nCount")
 write(plc, "MAIN.rSetpoint", 12.5)
@@ -47,8 +46,8 @@ close(plc)
 
 !!! warning "Status"
     The package is under development. Secure ADS with a pre-shared key, reading by symbol
-    name, sum reads, reading and writing structs, and notifications have been tested
-    against TwinCAT 3.1.4026. Everything else has only been tested against the mock server
+    name, sum commands, reading and writing structs, enums, aliases and time types, and
+    notifications have been tested against TwinCAT 3.1.4026. Everything else has only been tested against the mock server
     of the test suite.
 
 BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG. "Beckhoff",

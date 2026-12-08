@@ -44,7 +44,7 @@ end
 
 # Text from the symbol information: valid UTF-8 is taken as is, otherwise read as
 # Windows-1252 (pure ASCII is identical in both).
-# Unverified on hardware: which encoding TwinCAT uses for names/comments here.
+# TwinCAT 3.1.4026 sends comments as UTF-8 (STRING values, by contrast, are Windows-1252).
 function _symtext(b::Vector{UInt8})
     s = String(copy(b))
     return isvalid(s) ? s : _cp1252_decode(b)

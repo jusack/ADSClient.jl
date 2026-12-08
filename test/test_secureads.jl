@@ -319,6 +319,45 @@ end
     @test MockSetup.waitfor(() -> MockServer.client_count(server) == 0)
 end
 
+@testitem "Secure ADS: random local NetId" tags = [:integration] setup = [MockSetup] begin
+    using BeckhoffADS: TLSTransport, local_address, decode_tls_connect_info
+    MockServer = MockSetup.MockServer
+    server = MockServer.start(; psk = MockSetup.TEST_PSK)
+    tls() = TLSTransport("127.0.0.1", server.tcp_port; psk = MockSetup.TEST_PSK, connect_timeout = 2)
+    try
+        # Without local_netid: the local IPv4 address plus two random bytes, never .1.1,
+        # sent in TlsConnectInfo and used as the source of the AMS packets
+        ids = AmsNetId[]
+        for _ in 1:20
+            t = tls()
+            push!(ids, local_address(t).netid)
+            close(t)
+        end
+        @test all(id -> id.b[1:4] == (127, 0, 0, 1) && id.b[5:6] != (0x01, 0x01), ids)
+        @test length(unique(ids)) > 1
+        @test decode_tls_connect_info(server.tls_requests[end]).netid == ids[end]
+        # An ADSConnection keeps its NetId across reconnects
+        plc = ADSConnection(server.netid, server.port; host = "127.0.0.1", tcp_port = server.tcp_port,
+                            psk = MockSetup.TEST_PSK, reconnect_delay = 0.1)
+        try
+            id = local_address(plc.transport).netid
+            @test id.b[1:4] == (127, 0, 0, 1) && id.b[5:6] != (0x01, 0x01)
+            reconnect!(plc)
+            @test local_address(plc.transport).netid == id
+            @test state(plc).ads == ADSSTATE_RUN
+        finally
+            close(plc)
+        end
+        # A given local_netid is used as is
+        t = TLSTransport("127.0.0.1", server.tcp_port; psk = MockSetup.TEST_PSK,
+                         local_netid = "127.0.0.1.1.1", connect_timeout = 2)
+        @test local_address(t).netid == AmsNetId("127.0.0.1.1.1")
+        close(t)
+    finally
+        close(server)
+    end
+end
+
 @testitem "Secure ADS: connection errors" tags = [:integration, :robustness] setup = [MockSetup] begin
     using BeckhoffADS: TLSTransport, isdisconnected, istimeout, encode_tls_connect_info,
                        TlsConnectInfo, TLSFLAG_RESPONSE

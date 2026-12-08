@@ -11,9 +11,9 @@
 #                     R = N×(result, length), followed by the data in the returned length
 # All fields UInt32, little-endian. The upper limit of 500 sub-commands and the limit of
 # the response by the router memory (default 2048 kB) are taken from Beckhoff Infosys.
-# Unverified on hardware: whether TwinCAT with 0xF080 also returns data in the full
-# requested length for failed entries (required here) and whether with 0xF082 it reports
-# length 0 for failed entries (here only: length ≤ read length).
+# For failed entries, TwinCAT 3.1.4026 returns the full requested length (zeros) with 0xF080
+# and length 0 with 0xF082; this code requires the former and accepts any length ≤ the read
+# length for the latter.
 
 "Maximum number of sub-commands per sum command (value from Beckhoff Infosys)."
 const SUM_MAX_ENTRIES = 500
@@ -304,6 +304,8 @@ function _bulk_read!(out::AbstractVector, plc::ADSConnection, names::Vector{Stri
                 _is_decode_error(err) || rethrow()
                 _entry_data_error("read $(names[i])", err)
             end
+        elseif r.result == _GONE_CODE
+            out[i] = _symbol_gone!(plc, names[i], "read $(names[i])")
         else
             out[i] = ADSError(r.result, "read $(names[i])")
         end
@@ -395,7 +397,9 @@ function Base.write(plc::ADSConnection, pairs::AbstractVector{<:Pair{<:AbstractS
             end
             for (j, i) in enumerate(todo)
                 r = res[j].result
-                out[i] = r == 0 ? nothing : ADSError(r, "write $(ns[i])")
+                out[i] = r == 0 ? nothing :
+                         r == _GONE_CODE ? _symbol_gone!(plc, ns[i], "write $(ns[i])") :
+                         ADSError(r, "write $(ns[i])")
             end
         end
     end

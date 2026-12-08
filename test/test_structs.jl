@@ -142,6 +142,31 @@ end
     @test decode(PLCStruct((), 0), UInt8[]) === NamedTuple()
 end
 
+@testitem "PLCBit: BIT members" tags = [:unit] begin
+    using BeckhoffADS: PLCStruct, PLCPrim, PLCBit, decode, encode, juliatype, plc_sizeof
+
+    @test juliatype(PLCBit(3)) == Bool && plc_sizeof(PLCBit(3)) == 1
+    @test sprint(show, PLCBit(3)) == "PLCBit(3)"
+    @test decode(PLCBit(3), [0x08]) === true
+    @test decode(PLCBit(3), [0xf7]) === false
+    @test encode(PLCBit(7), true) == [0x80]
+    @test_throws "bit number out of range" PLCBit(8)
+    @test_throws "bit number out of range" PLCBit(-1)
+    @test_throws InexactError encode(PLCBit(0), 2)
+
+    # Several bits share a byte; writing one bit leaves the others as given
+    pt = PLCStruct([(:a, 0, PLCBit(0)), (:b, 0, PLCBit(5)), (:n, 1, PLCPrim(UInt8))], 2)
+    @test !pt.overlapping
+    @test encode(pt, (a = true, b = true, n = 3)) == [0x21, 0x03]
+    @test encode(pt, (a = false, b = true, n = 3)) == [0x20, 0x03]
+    @test decode(pt, [0xde, 0x03]) === (a = false, b = false, n = 0x03)   # other bits ignored
+    # Same bit twice, or a bit inside another member: overlapping, not writable
+    @test PLCStruct([(:a, 0, PLCBit(1)), (:b, 0, PLCBit(1))], 1).overlapping
+    u = PLCStruct([(:a, 0, PLCBit(1)), (:n, 0, PLCPrim(UInt8))], 1)
+    @test u.overlapping
+    @test_throws "overlapping members" encode(u, (a = true, n = 0))
+end
+
 @testitem "PLCStruct: generic axes" tags = [:unit] begin
     using OffsetArrays
     using BeckhoffADS: PLCStruct, PLCPrim, PLCArray, decode, encode
@@ -166,8 +191,8 @@ end
 end
 
 @testitem "Type resolution from data type information" tags = [:unit] begin
-    using BeckhoffADS: DataTypeInfo, PLCStruct, PLCPrim, PLCArray, PLCRaw, PLCString,
-                       _build_type, juliatype
+    using BeckhoffADS: DataTypeInfo, PLCStruct, PLCPrim, PLCArray, PLCRaw, PLCString, PLCBit,
+                       _build_type, juliatype, decode, encode
 
     T(name, typename, size; kw...) = DataTypeInfo(name, typename, size; kw...)
     M(name, typename, size, offset; kw...) = DataTypeInfo(name, typename, size; offset, kw...)
@@ -191,6 +216,17 @@ end
         "t_ref" => T("T_Ref", "INT", 8; flags = 0x0000_0004),
         "st_bit" => T("ST_Bit", "", 1; subitems = [M("b0", "BIT", 1, 0)]),
         "st_bitflag" => T("ST_BitFlag", "", 1; subitems = [M("b0", "BOOL", 1, 0; flags = 0x20)]),
+        # As TwinCAT 3.1.4026 reports a struct of three BITs, an INT and a BIT: BIT offsets
+        # in bits, flag 0x20
+        "st_bits" => T("ST_Bits", "", 6; subitems = [
+            M("bA", "BIT", 1, 0; flags = 0xa2), M("bB", "BIT", 1, 1; flags = 0xa2),
+            M("bC", "BIT", 1, 2; flags = 0xa2), M("n", "INT", 2, 2; flags = 0x82),
+            M("bD", "BIT", 1, 32; flags = 0xa2)]),
+        "st_bitout" => T("ST_BitOut", "", 2; subitems = [M("b", "BIT", 1, 16; flags = 0x20)]),
+        # TwinCAT sets 0x0080_0000 on a type that contains a pointer, not only on pointers
+        "st_withptr" => T("ST_WithPtr", "", 16; flags = 0x0880_0081, subitems = [
+            M("p", "POINTER TO INT", 8, 0; flags = 0x0888_0082), M("n", "INT", 2, 8)]),
+        "st_holder" => T("ST_Holder", "", 4; flags = 0x0880_0081, subitems = [M("x", "ST_Pt", 4, 0)]),
         "st_unknown" => T("ST_Unknown", "", 4; subitems = [M("u", "ST_Gone", 4, 0)]),
         "st_wrongsize" => T("ST_WrongSize", "", 4; subitems = [M("x", "INT", 4, 0)]),
         "st_outside" => T("ST_Outside", "", 4; subitems = [M("x", "DINT", 4, 2)]),
@@ -217,6 +253,16 @@ end
                       PLCArray(pnt, 3), pnt]
     @test build("ST_Empty", 0) == PLCStruct((), 0; name = "ST_Empty")
 
+    # BIT members: bit offset -> byte and bit; bytes and values as read from TwinCAT 3.1.4026
+    bits = build("ST_Bits", 6)
+    @test bits == PLCStruct([(:bA, 0, PLCBit(0)), (:bB, 0, PLCBit(1)), (:bC, 0, PLCBit(2)),
+                             (:n, 2, PLCPrim(Int16)), (:bD, 4, PLCBit(0))], 6; name = "ST_Bits")
+    hw = UInt8[0x05, 0x00, 0x05, 0x00, 0x01, 0x00]
+    @test decode(bits, hw) === (bA = true, bB = false, bC = true, n = Int16(5), bD = true)
+    @test encode(bits, decode(bits, hw)) == hw
+    # A BIT variable addressed by name is one byte, 0 or 1
+    @test build("BIT", 1; toplevel = true) == PLCPrim(Bool)
+    @test_throws "no data type information for \"BIT\"" build("BIT", 1)
     # Top level: pointers and types without information fall back to raw bytes
     @test build("POINTER TO INT", 8; toplevel = true) == PLCRaw(8)
     @test build("ST_Nowhere", 6; toplevel = true) == PLCRaw(6)
@@ -224,8 +270,12 @@ end
     # Everything else is an ArgumentError naming the member path and the type
     @test_throws "MAIN.v.p: type \"POINTER TO INT\": pointers and references" build("ST_Ptr", 8)
     @test_throws "MAIN.v.r: type \"T_Ref\": pointers and references" build("ST_Ref", 8)
-    @test_throws "MAIN.v.b0: type \"BIT\": BIT members are not supported" build("ST_Bit", 1)
-    @test_throws "MAIN.v.b0: type \"BOOL\": BIT members" build("ST_BitFlag", 1)
+    @test_throws "MAIN.v.b0: type \"BIT\", size 1, flags 0x0: a bit member must be" build("ST_Bit", 1)
+    @test_throws "MAIN.v.b0: type \"BOOL\", size 1, flags 0x20: a bit member must be" build("ST_BitFlag", 1)
+    @test_throws "MAIN.v.b: BIT member at bit offset 16 lies outside" build("ST_BitOut", 2)
+    # Flag 0x0080_0000 alone is no pointer: the pointer member is named, a plain member is fine
+    @test_throws "MAIN.v.p: type \"POINTER TO INT\": pointers and references" build("ST_WithPtr", 16; toplevel = true)
+    @test build("ST_Holder", 4; toplevel = true) == PLCStruct([(:x, 0, pnt)], 4; name = "ST_Holder")
     @test_throws "MAIN.v.u: the PLC has no data type information for \"ST_Gone\"" build("ST_Unknown", 4)
     @test_throws "MAIN.v: the PLC has no data type information" build("ST_Nowhere", 6)
     @test_throws "MAIN.v.x: type \"INT\" has 2 bytes, the PLC reports 4" build("ST_WrongSize", 4)
@@ -424,6 +474,35 @@ end
         @test MockServer.handle_count(server) == nh                  # the handle was released
         server.readwrite_hook = nothing
         @test read(plc, "MAIN.stNew") === (n = Int16(0),)
+    finally
+        close(plc)
+        close(server)
+    end
+end
+
+@testitem "Structs: BIT members and BIT variables" tags = [:integration] setup = [MockSetup] begin
+    using BeckhoffADS: DataTypeInfo
+    MockServer = MockSetup.MockServer
+    server = MockServer.start()
+    M(name, typename, size, offset, flags) = DataTypeInfo(name, typename, size; offset, flags)
+    # Layout and bytes as TwinCAT 3.1.4026 reports them for a struct of three BITs, an INT
+    # and a BIT (values TRUE, FALSE, TRUE, 5, TRUE)
+    MockServer.add_datatype!(server, DataTypeInfo("ST_Bits", "", 6; subitems = [
+        M("bA", "BIT", 1, 0, 0xa2), M("bB", "BIT", 1, 1, 0xa2), M("bC", "BIT", 1, 2, 0xa2),
+        M("n", "INT", 2, 2, 0x82), M("bD", "BIT", 1, 32, 0xa2)]))
+    MockServer.add_symbol!(server, "MAIN.stBits", "ST_Bits", 6;
+                           value = UInt8[0x05, 0x00, 0x05, 0x00, 0x01, 0x00])
+    MockServer.add_symbol!(server, "MAIN.stBits.bA", "BIT", 1; value = [0x01])
+    plc = MockSetup.connect(server)
+    try
+        v = read(plc, "MAIN.stBits")
+        @test v === (bA = true, bB = false, bC = true, n = Int16(5), bD = true)
+        write(plc, "MAIN.stBits", merge(v, (bA = false, bB = true)))
+        @test MockServer.symbol_value(server, "MAIN.stBits") == UInt8[0x06, 0x00, 0x05, 0x00, 0x01, 0x00]
+        @test read(plc, "MAIN.stBits.bA") === true
+        @test read(plc, "MAIN.stBits.bA", Bool) === true
+        write(plc, "MAIN.stBits.bA", false)
+        @test MockServer.symbol_value(server, "MAIN.stBits.bA") == [0x00]
     finally
         close(plc)
         close(server)

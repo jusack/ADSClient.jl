@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="ST_AdsSmoke" Id="{05d39e1a-f90e-4ac5-bdd2-3c7694dd6075}">
+    <Declaration><![CDATA[// Struct for the struct steps of test/hardware/smoke_secure.jl: elementary, STRING and
+// ARRAY members with padding between them.
+TYPE ST_AdsSmoke :
+STRUCT
+    bEnabled : BOOL;
+    byValue  : BYTE;
+    nValue   : INT;
+    diValue  : DINT;
+    udiValue : UDINT;
+    rValue   : REAL;
+    lrValue  : LREAL;
+    sText    : STRING(31);
+    aValues  : ARRAY[0..3] OF DINT;
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

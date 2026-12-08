@@ -30,8 +30,9 @@ is passed to it and is only allowed together with `psk`.
 Reconnecting works the same way. TwinCAT is reported to reject PSK connections that
 arrive in quick succession, so `reconnect_delay` defaults to 5 s with `psk`
 (`SECURE_ADS_RECONNECT_DELAY`) instead of 1 s. With `psk`, `local_netid` can be any
-NetId but must differ from the NetId of a TwinCAT installation on the same computer
-(see [`TLSTransport`](@ref)).
+NetId; by default every connection gets the local IPv4 address plus two random bytes,
+kept across its reconnects, so that connections from several processes and TwinCAT on
+this computer do not collide (see [`TLSTransport`](@ref)).
 Tested against TwinCAT 3.1.4026 for connecting, reading, writing and reconnecting.
 
 The connection caches symbol information and handles for access by name
@@ -39,7 +40,10 @@ The connection caches symbol information and handles for access by name
 
 # Program changes
 
-Changing the PLC program (online change, download) while connected is not supported.
+A new PLC program (download) while connected is not supported. On TwinCAT 3.1.4026 a
+download increments the symbol version, invalidates all handles (0x711) and drops all
+notifications; an online change that adds a variable keeps the symbol version, the
+handles and the notifications, and the connection continues unaffected.
 When the connection notices that the program has changed, it closes itself (without
 releasing the handles, which belong to the old program) and the call throws an
 `ADSError(0x711)`. Every later access and every open subscription ends with the same
@@ -47,14 +51,23 @@ error, which is not an `isdisconnected` error: open a new connection to continue
 connection notices a change when
 
 - an access through a cached handle fails with 0x711, 0x710 or 0x70C;
-- the symbol version (`ADSIGRP_SYM_VERSION`), read on the first access by name after
-  connecting and after every reconnect, differs from the version read first;
-- while subscriptions by symbol name are open, a notification on the symbol version
-  reports a different version.
+- the symbol version (`ADSIGRP_SYM_VERSION`), read on the first access by name or the
+  first subscription by name after connecting and after every reconnect, differs from
+  the version read first;
+- while a subscription with `watch_program = true` is open (see [`subscribe`](@ref)),
+  the symbol version, read every second, differs from the version read first or cannot
+  be read (TwinCAT answers 0x710 while a download is in progress).
 
-Accesses by IndexGroup/IndexOffset do not check for program changes. Unverified on
-hardware: that TwinCAT keeps the symbol version across a restart of the controller
-without a program change (otherwise such a restart also closes the connection).
+Without such a subscription nothing else notices a download: open subscriptions receive
+no further samples and report no error until the connection notices the change in one of
+the ways above. Accesses by IndexGroup/IndexOffset do not check for program changes.
+A restart of the TwinCAT runtime (activating the configuration) also incremented the
+symbol version on TwinCAT 3.1.4026 and is treated like a download.
+
+An online change that deletes a variable keeps the connection open: an access through
+the cached handle of that variable fails with 0x703 on TwinCAT 3.1.4026, which this
+package reports as `ADSError(0x710)` and which drops the cached entry; the other variables
+stay usable. For subscriptions on such a variable see [`subscribe`](@ref), "Lifetime".
 
 # Reconnect (`reconnect = true`)
 
@@ -387,11 +400,13 @@ function _program_changed!(plc::ADSConnection, context::AbstractString, detail::
     return lock(() -> _closed_error(plc, context), plc.lock)
 end
 
-# Reads the PLC's symbol version on connection `gen` once per connection and compares it
-# with the version seen first; a different version means that the PLC program has
-# changed (also while the connection was lost) and closes the connection.
-function _check_symversion!(plc::ADSConnection, gen::Int, context::AbstractString)
-    (@lock plc.lock plc.symvergen) == gen && return nothing
+# Reads the PLC's symbol version on connection `gen` (once per connection, or every time
+# with `always = true`) and compares it with the version seen first; a different version
+# means that the PLC program has changed (also while the connection was lost) and closes
+# the connection.
+function _check_symversion!(plc::ADSConnection, gen::Int, context::AbstractString;
+                            always::Bool = false)
+    !always && (@lock plc.lock plc.symvergen) == gen && return nothing
     v = Int(first(_read_raw(plc, ADSIGRP_SYM_VERSION, 0, 1, context; conngen = gen)))
     old = lock(plc.lock) do
         o = plc.symversion
