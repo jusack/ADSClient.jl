@@ -22,7 +22,7 @@
 # (observation time, default 5), BECKHOFF_ADS_NOTIFY_MODE (onchange or cyclic, default
 # onchange), BECKHOFF_ADS_NOTIFY_CYCLE_MS (cycle time, default 100),
 # BECKHOFF_ADS_CONSISTENCY=1 (consistency steps), BECKHOFF_ADS_CONSISTENCY_PREFIX (default
-# MAIN), BECKHOFF_ADS_CONSISTENCY_CYCLES (default 1000).
+# PRG_AdsSmoke, see plc/), BECKHOFF_ADS_CONSISTENCY_CYCLES (default 1000).
 #
 # Notification step: subscribes, counts the samples within the observation time and
 # reports the delay between the PLC's timestamp and the arrival here (this includes the
@@ -173,7 +173,7 @@ function main()
             end
         end
         if get(ENV, "BECKHOFF_ADS_CONSISTENCY", "") == "1"
-            prefix = something(env_optional("BECKHOFF_ADS_CONSISTENCY_PREFIX"), "MAIN")
+            prefix = something(env_optional("BECKHOFF_ADS_CONSISTENCY_PREFIX"), "PRG_AdsSmoke")
             n = round(Int, env_number("BECKHOFF_ADS_CONSISTENCY_CYCLES", 1000))
             consistency_steps(plc, prefix, n)
         end
