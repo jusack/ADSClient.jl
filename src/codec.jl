@@ -115,7 +115,7 @@ _to_unsigned(x::PLCPrimitive) = reinterpret(_utype(typeof(x)), x)
 
 Description of a PLC data type (size, encoding, corresponding Julia type). Subtypes:
 [`PLCPrim`](@ref), [`PLCString`](@ref), [`PLCTime`](@ref), [`PLCArray`](@ref),
-[`PLCStruct`](@ref), [`PLCRaw`](@ref). Interface: [`plc_sizeof`](@ref), [`decode`](@ref),
+[`PLCStruct`](@ref), [`PLCBit`](@ref), [`PLCRaw`](@ref). Interface: [`plc_sizeof`](@ref), [`decode`](@ref),
 [`encode`](@ref), [`juliatype`](@ref).
 """
 abstract type PLCType end
@@ -210,6 +210,21 @@ struct PLCRaw <: PLCType
 end
 
 """
+    PLCBit(bit)
+
+A BIT member of a struct: bit `bit` (0 = least significant … 7) of one byte. Occupies that
+byte in the struct's layout; several BIT members may share a byte. Julia value: `Bool`.
+Encoding sets or clears only this bit.
+"""
+struct PLCBit <: PLCType
+    bit::Int
+    function PLCBit(bit::Integer)
+        0 <= bit <= 7 || throw(ArgumentError("bit number out of range 0…7: $bit"))
+        return new(Int(bit))
+    end
+end
+
+"""
     PLCStruct(fields, size; name = "")
 
 STRUCT, function block or UNION of `size` bytes. `fields` is an iterable of
@@ -220,7 +235,8 @@ values, e.g. `@NamedTuple{nId::Int16, rValue::Float32}`. `name` is the PLC type 
 (used in messages).
 
 Members must lie within `size` bytes and have distinct names. Members may overlap (UNION);
-such a struct can be read but not written.
+such a struct can be read but not written. [`PLCBit`](@ref) members with different bit
+numbers in the same byte do not overlap.
 
 Encoding requires a `NamedTuple` with exactly the member names (in any order); a missing
 or surplus field is an `ArgumentError` naming the field. Bytes not covered by any member
@@ -257,15 +273,13 @@ struct PLCStruct{NT<:NamedTuple} <: PLCType
             push!(offsets, Int(off))
             push!(types, t)
         end
-        # Sorted by offset, a member that starts before the previous one ends overlaps it.
-        p = sortperm(offsets)
-        overlapping = any(k -> offsets[p[k]] < offsets[p[k-1]] + plc_sizeof(types[p[k-1]]),
-                          2:length(p))
+        overlapping = any(_overlap(offsets[i], types[i], offsets[j], types[j])
+                          for i in eachindex(types) for j in firstindex(types):i-1)
         # Padding before a member is shorter than its alignment, at the end shorter than
         # the largest alignment.
         hole = nothing
         pos = 0
-        for k in p
+        for k in sortperm(offsets)
             al = _plc_align(types[k])
             if hole === nothing && offsets[k] - pos >= al
                 hole = (pos, offsets[k] - pos)
@@ -290,6 +304,7 @@ juliatype(::Type{PLCPrim{T}}) where {T} = T
 juliatype(::Type{PLCString}) = String
 juliatype(::Type{PLCTime{T}}) where {T} = T
 juliatype(::Type{PLCRaw}) = Vector{UInt8}
+juliatype(::Type{PLCBit}) = Bool
 juliatype(::Type{PLCArray{E,N}}) where {E,N} = Array{juliatype(E),N}
 juliatype(::Type{PLCStruct{NT}}) where {NT} = NT
 
@@ -310,6 +325,7 @@ plc_sizeof(::PLCTime{Nanosecond}) = 8
 plc_sizeof(::PLCTime) = 4
 plc_sizeof(pt::PLCArray) = prod(pt.dims) * plc_sizeof(pt.elem)
 plc_sizeof(pt::PLCRaw) = pt.n
+plc_sizeof(::PLCBit) = 1
 plc_sizeof(pt::PLCStruct) = pt.size
 plc_sizeof(::Type{T}) where {T<:PLCTimeType} = plc_sizeof(PLCTime{T}())
 
@@ -318,6 +334,7 @@ function Base.show(io::IO, pt::PLCString)
 end
 Base.show(io::IO, ::PLCPrim{T}) where {T} = print(io, "PLCPrim(", T, ')')
 Base.show(io::IO, ::PLCTime{T}) where {T} = print(io, "PLCTime(", T, ')')
+Base.show(io::IO, pt::PLCBit) = print(io, "PLCBit(", pt.bit, ')')
 function Base.show(io::IO, pt::PLCArray)
     print(io, "PLCArray(", pt.elem, ", ", pt.dims, "; lower = ", pt.lower, ')')
 end
@@ -362,6 +379,16 @@ _decode(::PLCPrim{T}, bytes, f::Int, ::Symbol) where {T} =
 function _encode!(buf::Vector{UInt8}, f::Int, ::PLCPrim{T}, x::Real, ::Symbol) where {T}
     v = convert(T, x)::T        # InexactError if out of range / not exact
     _store!(buf, f, _to_unsigned(v))
+    return buf
+end
+
+# --- BIT members ---
+
+_decode(pt::PLCBit, bytes, f::Int, ::Symbol) = (bytes[f] >> pt.bit) & 0x01 == 0x01
+
+function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCBit, x::Real, ::Symbol)
+    mask = 0x01 << pt.bit
+    buf[f] = convert(Bool, x)::Bool ? buf[f] | mask : buf[f] & ~mask
     return buf
 end
 
@@ -593,6 +620,13 @@ _plc_align(pt::PLCString) = pt.wide ? 2 : 1
 _plc_align(pt::PLCArray) = _plc_align(pt.elem)
 _plc_align(pt::PLCStruct) = maximum(_plc_align, pt.types; init = 1)
 _plc_align(::PLCRaw) = 1
+_plc_align(::PLCBit) = 1
+
+# Whether two members occupy common memory; BIT members only if they name the same bit.
+function _overlap(o1::Int, t1::PLCType, o2::Int, t2::PLCType)
+    t1 isa PLCBit && t2 isa PLCBit && o1 == o2 && return t1.bit == t2.bit
+    return o1 < o2 + plc_sizeof(t2) && o2 < o1 + plc_sizeof(t1)
+end
 
 function _encode!(buf::Vector{UInt8}, f::Int, pt::PLCStruct{NT}, x::NamedTuple,
                   enc::Symbol) where {NT}
