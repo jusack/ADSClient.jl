@@ -450,3 +450,55 @@ end
         close(server)
     end
 end
+
+@testitem "Symbol and data type tables" tags = [:integration] setup = [MockSetup] begin
+    using BeckhoffADS: SymbolInfo, DataTypeInfo, encode_symbol_entry, ProtocolError
+    MockServer = MockSetup.MockServer
+    server = MockServer.start()
+    MockServer.add_typed_symbol!(server, "MAIN.nCount", "DINT", Int32(1))
+    MockServer.add_symbol!(server, "GVL.rTemp", "REAL", 4; comment = "Temperatur in °C")
+    MockServer.add_enum_type!(server, "E_Mode", "INT", ["Off" => 0, "On" => 1])
+    MockServer.add_struct_type!(server, "ST_Axis", ["bEnable" => "BOOL", "rPos" => "LREAL"])
+    MockServer.add_struct_symbol!(server, "GVL.stAxis", "ST_Axis", (bEnable = true, rPos = 1.5))
+    plc = MockSetup.connect(server)
+    try
+        syms = symbols(plc)
+        @test syms isa Vector{SymbolInfo}
+        @test [s.name for s in syms] == ["GVL.rTemp", "GVL.stAxis", "MAIN.nCount"]
+        # The same entries as symbolinfo by name
+        for s in syms
+            si = symbolinfo(plc, s.name)
+            @test (s.typename, s.size, s.group, s.offset, s.comment) ==
+                  (si.typename, si.size, si.group, si.offset, si.comment)
+        end
+        dts = datatypes(plc)
+        @test dts isa Vector{DataTypeInfo}
+        @test sort([d.name for d in dts]) == ["E_Mode", "ST_Axis"]
+        @test only(filter(d -> d.name == "ST_Axis", dts)) == datatypeinfo(plc, "ST_Axis")
+        # Extra bytes inside each entry (as TwinCAT appends them) are skipped
+        server.info_extra = UInt8[1, 2, 3, 4, 5, 6, 7, 8]
+        @test [s.name for s in symbols(plc)] == ["GVL.rTemp", "GVL.stAxis", "MAIN.nCount"]
+        # Every call returns the current table, also after a program change
+        MockServer.add_typed_symbol!(server, "MAIN.nNew", "INT", Int16(0))
+        MockServer.bump_symbol_version!(server)
+        @test "MAIN.nNew" in [s.name for s in symbols(plc)]
+        # A removed symbol is gone from the next table
+        MockServer.remove_symbol!(server, "MAIN.nNew")
+        server.info_extra = UInt8[]
+        @test length(symbols(plc)) == 3
+    finally
+        close(plc)
+        close(server)
+    end
+end
+
+@testitem "Symbol table: broken tables" tags = [:unit] begin
+    using BeckhoffADS: SymbolInfo, encode_symbol_entry, ProtocolError, _split_table
+    e1 = encode_symbol_entry(SymbolInfo("MAIN.a", "INT", 2, 0x4040, 0, 2, 8, ""))
+    e2 = encode_symbol_entry(SymbolInfo("MAIN.b", "DINT", 4, 0x4040, 2, 3, 8, ""))
+    @test _split_table(vcat(e1, e2), 2, "t") == [e1, e2]
+    @test_throws "2 entries, the upload information reports 3" _split_table(vcat(e1, e2), 3, "t")
+    @test_throws "has length" _split_table(vcat(e1, e2[1:end-1]), 2, "t")
+    @test_throws "too few for an entry" _split_table(vcat(e1, UInt8[1, 2]), 2, "t")
+    @test_throws ProtocolError _split_table(vcat(e1, zeros(UInt8, 8)), 2, "t")   # length 0
+end

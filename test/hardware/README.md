@@ -7,9 +7,9 @@ step failed.
 
 Steps: connect, device info, state, reads of a counter and a struct and a sum read of
 both, the struct's symbol and data type information and an unchanged write-back, the
-data consistency between ADS accesses and PLC cycles, a timed loop with latency
-statistics, device notifications (including delivery after a reconnect), and a forced
-reconnect.
+symbol and data type tables, the data consistency between ADS accesses and PLC cycles,
+a timed loop with latency statistics, device notifications (including delivery after a
+reconnect), and a forced reconnect.
 
 ## PLC program
 

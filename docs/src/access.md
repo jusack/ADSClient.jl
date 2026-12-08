@@ -96,3 +96,20 @@ write(plc, 0x4020, 0, UInt32(7))
 
 [`readwrite`](@ref) performs an ADS ReadWrite, [`state`](@ref) and [`deviceinfo`](@ref)
 read the device state and name, [`setstate!`](@ref) changes the ADS state.
+
+## Listing symbols and data types
+
+[`symbols`](@ref) returns the PLC's whole symbol table, [`datatypes`](@ref) its data type
+table, each in two requests:
+
+```julia
+for s in symbols(plc)
+    println(s.name, " :: ", s.typename)    # e.g. "MAIN.nCount :: INT"
+end
+relays = filter(s -> s.typename == "FB_Relay", symbols(plc))
+```
+
+The symbol table lists the variables of programs and GVLs by their full names; members
+of structs and function blocks are described by the data types. Tested against TwinCAT
+3.1.4026: the entries of both tables match what `symbolinfo` and `datatypeinfo` return
+by name.
