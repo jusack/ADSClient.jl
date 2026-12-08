@@ -8,7 +8,8 @@
 # reads (BECKHOFF_ADS_STRUCT_SYMBOLS, variables of a STRUCT type, e.g. "MAIN.stData") with
 # an optional unchanged write-back (BECKHOFF_ADS_STRUCT_WRITE=1), a timed loop with
 # latency statistics, a forced reconnect and optionally device notifications
-# (BECKHOFF_ADS_NOTIFY_SYMBOL). Every step is reported as PASS or FAIL; the exit code is 1
+# (BECKHOFF_ADS_NOTIFY_SYMBOL) and optionally a check of the data consistency between ADS
+# accesses and PLC cycles (BECKHOFF_ADS_CONSISTENCY=1, see `consistency_steps`). Every step is reported as PASS or FAIL; the exit code is 1
 # if any step failed. The key, password and identity are never printed.
 #
 # Settings (environment): see README.md. Optional: BECKHOFF_ADS_SYMBOLS,
@@ -19,7 +20,9 @@
 # forced reconnect, default 5), BECKHOFF_ADS_DEBUG=1 (print stack traces),
 # BECKHOFF_ADS_NOTIFY_SYMBOL (symbol to subscribe to), BECKHOFF_ADS_NOTIFY_SECONDS
 # (observation time, default 5), BECKHOFF_ADS_NOTIFY_MODE (onchange or cyclic, default
-# onchange), BECKHOFF_ADS_NOTIFY_CYCLE_MS (cycle time, default 100).
+# onchange), BECKHOFF_ADS_NOTIFY_CYCLE_MS (cycle time, default 100),
+# BECKHOFF_ADS_CONSISTENCY=1 (consistency steps), BECKHOFF_ADS_CONSISTENCY_PREFIX (default
+# MAIN), BECKHOFF_ADS_CONSISTENCY_CYCLES (default 1000).
 #
 # Notification step: subscribes, counts the samples within the observation time and
 # reports the delay between the PLC's timestamp and the arrival here (this includes the
@@ -169,6 +172,11 @@ function main()
                 v, short(v)
             end
         end
+        if get(ENV, "BECKHOFF_ADS_CONSISTENCY", "") == "1"
+            prefix = something(env_optional("BECKHOFF_ADS_CONSISTENCY_PREFIX"), "MAIN")
+            n = round(Int, env_number("BECKHOFF_ADS_CONSISTENCY_CYCLES", 1000))
+            consistency_steps(plc, prefix, n)
+        end
         step("loop: $cycles cycles at $hz Hz") do
             lat = Float64[]
             errors = String[]
@@ -258,6 +266,56 @@ function notification_steps(plc, name, pause)
             close(sub)
             nothing, "closed"
         end
+    end
+    return
+end
+
+# Consistency steps: whether one ADS read or write of a block, and the entries of one sum
+# write, fall between two PLC cycles. They need the PLC variables listed in README.md
+# ("Consistency"), under `prefix`:
+# - `aCycle` (ARRAY[0..255] OF UDINT): the PLC writes the cycle counter to element 0 at
+#   the start of each cycle and to elements 1..255 at its end. A read with unequal
+#   elements overlapped a PLC cycle.
+# - `aWrite` (same type): written here with equal elements in one write; the PLC counts
+#   cycles in which it sees unequal elements (`nTornWrite`).
+# - `nWriteA`, `nWriteB` (UDINT): written here with the same, increasing value in one sum
+#   write, A before B. The PLC counts cycles with A new and B old (`nSplitSum`: the sum
+#   write spans two cycles, order kept) and with B new and A old (`nOrderSum`: order not
+#   kept).
+# Fails on torn reads, torn writes and order violations; split sum writes are reported.
+function consistency_steps(plc, prefix, n)
+    sym(s) = "$prefix.$s"
+    counters = [sym("nTornWrite"), sym("nSplitSum"), sym("nOrderSum")]
+    before = step("consistency: counters") do
+        c = read(plc, counters)
+        c, "nTornWrite $(c[1]), nSplitSum $(c[2]), nOrderSum $(c[3])"
+    end
+    before === nothing && return
+    step("consistency: $n block reads") do
+        torn = 0
+        for _ in 1:n
+            a = read(plc, sym("aCycle"))
+            all(==(first(a)), a) || (torn += 1)
+        end
+        torn == 0 || error("$torn of $n reads of $(sym("aCycle")) mixed two PLC cycles")
+        torn, "every read within one PLC cycle"
+    end
+    step("consistency: $n block and sum writes") do
+        k = UInt32(read(plc, sym("nWriteA")))
+        for _ in 1:n
+            k += one(k)
+            write(plc, sym("aWrite"), fill(k, 256))
+            write(plc, [sym("nWriteA") => k, sym("nWriteB") => k])
+        end
+        sleep(0.1)   # the PLC checks the last write in its next cycle
+        after = read(plc, counters)
+        torn, split, order = Int.(after) .- Int.(before)
+        problems = String[]
+        torn == 0 || push!(problems, "$torn cycles saw a partly written $(sym("aWrite"))")
+        order == 0 || push!(problems, "$order cycles saw B of a sum write before A")
+        isempty(problems) || error(join(problems, "; "))
+        (torn, split, order), "no torn block write, order of sum writes kept; " *
+                              "$split cycles saw a sum write spanning two cycles"
     end
     return
 end
