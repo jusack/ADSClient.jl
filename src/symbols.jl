@@ -17,7 +17,8 @@ const CLOSE_RELEASE_TIMEOUT = 1.0
 # Error codes of an access through a cached handle that mean the PLC no longer knows the
 # handle: 0x711 symbol version invalid (PLC program reloaded), 0x710 symbol not found and
 # 0x70C not found. Such an access closes the connection (see `_program_changed!`).
-# Unverified on hardware: which code TwinCAT reports for an invalid handle.
+# TwinCAT 3.1.4026 reports 0x711 both for a handle from before a download and for a handle
+# it never issued.
 const _STALE_CODES = (0x0711, 0x0710, 0x070C)
 _isstale(code::Integer) = code in _STALE_CODES
 
