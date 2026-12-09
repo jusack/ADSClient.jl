@@ -8,5 +8,5 @@ reconnects by itself, reads and writes variables by name (including structs, fun
 block members, enums, aliases, arrays and BIT members, described by the controller's own
 data type information) or by IndexGroup/IndexOffset, bundles accesses in sum commands
 and `SymbolGroup`, lists the symbol and data type tables (`symbols`, `datatypes`), and
-delivers device notifications (`subscribe`). See the README for what has been tested
-against TwinCAT 3.1.4026.
+delivers device notifications (`subscribe`, also for many variables in one request). See
+the README for what has been tested against TwinCAT 3.1.4026.
