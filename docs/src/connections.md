@@ -1,8 +1,8 @@
 # Connections
 
 ```@meta
-CurrentModule = BeckhoffADS
-DocTestSetup = :(using BeckhoffADS)
+CurrentModule = ADSClient
+DocTestSetup = :(using ADSClient)
 ```
 
 An [`ADSConnection`](@ref) addresses one ADS device: the AMS NetId of the controller and

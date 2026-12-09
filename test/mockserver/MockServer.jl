@@ -1,7 +1,7 @@
 # ADS test device over AMS/TCP or Secure ADS (TLS 1.2 with PSK) for the tests (not part of
 # the package).
 #
-# Uses the encoding functions from BeckhoffADS (protocol.jl, secureads.jl) and its OpenSSL
+# Uses the encoding functions from ADSClient (protocol.jl, secureads.jl) and its OpenSSL
 # session code (openssl.jl), always listens on 127.0.0.1 on a port assigned by the
 # operating system and serves several clients at the same time. Fault injection for
 # robustness tests via fields and functions.
@@ -9,8 +9,8 @@
 module MockServer
 
 using Sockets
-using BeckhoffADS
-using BeckhoffADS: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tcp_header,
+using ADSClient
+using ADSClient: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tcp_header,
                    decode_ams_packet, AMS_TCP_HEADER_SIZE, AMS_RESPONSE,
                    CMD_READ_DEVICE_INFO, CMD_READ, CMD_WRITE, CMD_READ_STATE,
                    CMD_WRITE_CONTROL, CMD_ADD_NOTIFICATION, CMD_DELETE_NOTIFICATION,
@@ -34,7 +34,7 @@ using BeckhoffADS: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tc
                    _TLSSession, _TLSFailure, _ssl_ctx, _ssl_ctx_free, _tls_free!,
                    _tls_handshake!, _tls_read_exact!, _tls_send, _SSL_OP_NO_RENEGOTIATION
 
-const libssl = BeckhoffADS.libssl
+const libssl = ADSClient.libssl
 
 # ADS return codes (numbers from src/errors.jl)
 const ERR_TARGETPORTNOTFOUND = 0x0006
@@ -186,7 +186,7 @@ function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
                0.0, false, 0, 0.001, 500, nothing, 0x00000000, UInt8[], false, :none, 0,
                nothing, nothing,
                psk, 0x00, TLSFLAG_RESPONSE | TLSFLAG_AMS_ALLOWED, nothing, false,
-               BeckhoffADS.SECURE_ADS_PSK_CIPHERS,
+               ADSClient.SECURE_ADS_PSK_CIPHERS,
                0, 0, Vector{UInt8}[], 100, Vector{UInt8}[], String[], String[])
     s.accept_task = Threads.@spawn _accept_loop(s, listener)
     return s
@@ -364,9 +364,9 @@ type that the codec knows).
 """
 function add_typed_symbol!(s::Server, name::AbstractString, typename::AbstractString, value;
                            encoding::Symbol = :windows1252, comment::AbstractString = "")
-    pt = BeckhoffADS._parse_plctype(typename)
+    pt = ADSClient._parse_plctype(typename)
     pt === nothing && throw(ArgumentError("the codec does not know the type $typename"))
-    bytes = BeckhoffADS.encode(pt, value; encoding)
+    bytes = ADSClient.encode(pt, value; encoding)
     return add_symbol!(s, name, typename, length(bytes); value = bytes, comment)
 end
 
@@ -392,7 +392,7 @@ Sets the value of a variable via the package's codec.
 function set_value!(s::Server, name::AbstractString, value; encoding::Symbol = :windows1252)
     tn = @lock s.lock s.symbols[lowercase(name)].typename
     return set_symbol_value!(s, name,
-                             BeckhoffADS.encode(BeckhoffADS._parse_plctype(tn), value; encoding))
+                             ADSClient.encode(ADSClient._parse_plctype(tn), value; encoding))
 end
 
 """
@@ -405,7 +405,7 @@ function get_value(s::Server, name::AbstractString; encoding::Symbol = :windows1
         sym = s.symbols[lowercase(name)]
         sym.typename, copy(sym.data)
     end
-    return BeckhoffADS.decode(BeckhoffADS._parse_plctype(tn), data; encoding)
+    return ADSClient.decode(ADSClient._parse_plctype(tn), data; encoding)
 end
 
 """

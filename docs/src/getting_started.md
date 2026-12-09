@@ -6,7 +6,7 @@ The package is not registered. Install it from its repository:
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/jusack/BeckhoffADS.jl")
+Pkg.add(url = "https://github.com/jusack/ADSClient.jl")
 ```
 
 It requires Julia 1.10 or later. TLS for Secure ADS is provided by OpenSSL through
@@ -24,7 +24,7 @@ OpenSSL_jll, which Pkg installs automatically.
 ## Connecting with Secure ADS
 
 ```julia
-using BeckhoffADS
+using ADSClient
 
 psk = PSK(ENV["PSK_IDENTITY"], ENV["PSK_PASSWORD"])
 plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
@@ -55,7 +55,7 @@ st = read(plc, "MAIN.stAxis")            # a STRUCT reads as a NamedTuple
 ## Cyclic polling
 
 ```julia
-using BeckhoffADS: isdisconnected, istimeout
+using ADSClient: isdisconnected, istimeout
 
 grp = SymbolGroup(plc, (count = "MAIN.nCount", temp = "GVL.rTemp"))
 while true

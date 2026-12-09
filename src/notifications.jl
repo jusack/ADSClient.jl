@@ -319,7 +319,7 @@ function Base.close(sub::Subscription)
         e isa ADSError || rethrow()
         # Not thrown: `close` often runs in a `finally`, where it would replace the error
         # that is already on its way.
-        @warn "BeckhoffADS: deleting the notification of $(sub.desc) failed" exception = e
+        @warn "ADSClient: deleting the notification of $(sub.desc) failed" exception = e
     end
     return nothing
 end
@@ -615,7 +615,7 @@ function _add_many!(plc::ADSConnection, hub::_Notifications, gen::Int, items::Ve
                 end
             catch e
                 e isa ADSError || rethrow()
-                @warn "BeckhoffADS: deleting an unused notification failed" exception = e
+                @warn "ADSClient: deleting an unused notification failed" exception = e
             end
         end
         return out
@@ -769,7 +769,7 @@ end
 # Ends `sub` with `err`: logs it, removes it and deletes its notification on the device.
 function _fail!(sub::Subscription, err, bt = nothing)
     _mark_closed!(sub, err) || return nothing
-    @error "BeckhoffADS: subscription $(sub.desc) ended with an error" exception =
+    @error "ADSClient: subscription $(sub.desc) ended with an error" exception =
         bt === nothing ? err : (err, bt)
     hub = _hub(sub.plc)
     h, gen = _unmap!(hub, sub)
@@ -779,7 +779,7 @@ function _fail!(sub::Subscription, err, bt = nothing)
         _delete_notification(sub.plc, h, gen, "subscription $(sub.desc)")
     catch e
         e isa ADSError || rethrow()
-        @warn "BeckhoffADS: deleting the notification of $(sub.desc) failed" exception = e
+        @warn "ADSClient: deleting the notification of $(sub.desc) failed" exception = e
     end
     return nothing
 end
@@ -848,7 +848,7 @@ function _push!(sub::Subscription, ft::UInt64, data::Vector{UInt8})
             sub.last_drop_log = now
             desc = sub.desc
             # Logged from another task: the reader task must not wait for the log output.
-            Threads.@spawn @warn "BeckhoffADS: subscription $desc: buffer full, dropped $n samples ($total in total)"
+            Threads.@spawn @warn "ADSClient: subscription $desc: buffer full, dropped $n samples ($total in total)"
         end
         return nothing
     end
@@ -917,7 +917,7 @@ function _callback_error!(sub::Subscription, e, bt)
     end
     log || return nothing
     more = n > 0 ? " ($n further errors since the last message)" : ""
-    @error "BeckhoffADS: callback of subscription $(sub.desc) threw an exception$more; " *
+    @error "ADSClient: callback of subscription $(sub.desc) threw an exception$more; " *
            "the subscription continues" exception = (e, bt)
     return nothing
 end
@@ -943,7 +943,7 @@ function _supervise(plc::ADSConnection, hub::_Notifications)
         end
     catch e
         # A defect here would leave all subscriptions without samples: end them visibly.
-        @error "BeckhoffADS: subscription supervisor failed; closing all subscriptions" exception = (e, catch_backtrace())
+        @error "ADSClient: subscription supervisor failed; closing all subscriptions" exception = (e, catch_backtrace())
         subs = lock(hub.lock) do
             hub.supervisor = nothing
             copy(hub.subs)
@@ -966,7 +966,7 @@ function _maintain!(plc::ADSConnection, hub::_Notifications)
         isempty(subs) && return nothing
         if !hub.suspended
             hub.suspended = true
-            @warn "BeckhoffADS: connection to $(plc.target) lost; $(length(subs)) subscription(s) " *
+            @warn "ADSClient: connection to $(plc.target) lost; $(length(subs)) subscription(s) " *
                   "receive no samples until it is re-established"
         end
         (@lock plc.lock plc.auto_reconnect) || return nothing
@@ -1081,7 +1081,7 @@ function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{An
     end
     if hub.suspended && !isempty(subs)
         hub.suspended = false
-        @info "BeckhoffADS: connection to $(plc.target) re-established; subscriptions registered again"
+        @info "ADSClient: connection to $(plc.target) re-established; subscriptions registered again"
     end
     return nothing
 end
@@ -1117,12 +1117,12 @@ function _close_subscriptions!(plc::ADSConnection, t::AbstractTransport, gen::In
         res = _delete_notifications(plc, handles, gen, "close: delete notifications";
                                     timeout = secs, check_closed = false)
         bad = filter(!iszero, res)
-        isempty(bad) || @warn "BeckhoffADS: the device rejected deleting $(length(bad)) of " *
+        isempty(bad) || @warn "ADSClient: the device rejected deleting $(length(bad)) of " *
                               "$(length(handles)) notifications on close" exception =
                               ADSError(first(bad), "close: delete notifications")
     catch e
         e isa ADSError || rethrow()
-        @warn "BeckhoffADS: deleting $(length(handles)) notifications on close failed" exception = e
+        @warn "ADSClient: deleting $(length(handles)) notifications on close failed" exception = e
     end
     return nothing
 end

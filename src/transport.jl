@@ -432,7 +432,7 @@ function _read_loop(t::_StreamTransport)
         end
     catch e
         if !(e isa Union{EOFError,ProtocolError,Base.IOError}) && isopen(t)
-            @error "BeckhoffADS: unexpected error while reading" exception = (e, catch_backtrace())
+            @error "ADSClient: unexpected error while reading" exception = (e, catch_backtrace())
         end
         _shutdown!(t, _read_failure(e))
     end
@@ -521,7 +521,7 @@ function _dispatch!(t::_StreamTransport, h::AmsHeader, payload::Vector{UInt8})
                 # invokelatest: the receiver may be newer than the task running this.
                 Base.invokelatest(sink, h, payload)
             catch e
-                @error "BeckhoffADS: error in notification receiver" exception = (e, catch_backtrace())
+                @error "ADSClient: error in notification receiver" exception = (e, catch_backtrace())
             end
         end
         return nothing

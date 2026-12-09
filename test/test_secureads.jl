@@ -40,7 +40,7 @@
 end
 
 @testitem "Secure ADS: TlsConnectInfo encoding against fixed bytes" tags = [:unit] begin
-    using BeckhoffADS: TlsConnectInfo, encode_tls_connect_info, decode_tls_connect_info,
+    using ADSClient: TlsConnectInfo, encode_tls_connect_info, decode_tls_connect_info,
                        ProtocolError, TLSFLAG_RESPONSE, TLSFLAG_AMS_ALLOWED,
                        TLSFLAG_SELF_SIGNED, TLSFLAG_ADD_REMOTE, TLSFLAG_IP_ADDR
     using OffsetArrays
@@ -108,7 +108,7 @@ end
 end
 
 @testitem "Secure ADS: AMS packet length without AMS/TCP header" tags = [:unit] begin
-    using BeckhoffADS: decode_ams_length, encode_frame, AMS_REQUEST, ProtocolError
+    using ADSClient: decode_ams_length, encode_frame, AMS_REQUEST, ProtocolError
     f = encode_frame(AmsAddr(netid"1.2.3.4.1.1", 851), AmsAddr(netid"5.6.7.8.1.1", 30000),
                      2, AMS_REQUEST, 7, UInt8[1, 2, 3])
     pkt = f[7:end]
@@ -120,7 +120,7 @@ end
 end
 
 @testitem "Secure ADS: access, request bytes, show" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: TLSTransport, TLSFLAG_RESPONSE, local_address, decode_tls_connect_info,
+    using ADSClient: TLSTransport, TLSFLAG_RESPONSE, local_address, decode_tls_connect_info,
                        SECURE_ADS_TCP_PORT, CMD_READ_STATE
     MockServer = MockSetup.MockServer
     server = MockServer.start(; psk = MockSetup.TEST_PSK)
@@ -185,14 +185,14 @@ end
         close(plc)
 
         # Each offered cipher suite works on its own
-        for c in split(BeckhoffADS.SECURE_ADS_PSK_CIPHERS, ':')
+        for c in split(ADSClient.SECURE_ADS_PSK_CIPHERS, ':')
             server.tls_ciphers = c
             plc = MockSetup.connect_tls(server)
             @test plc.transport.cipher == c
             @test state(plc).ads == ADSSTATE_STOP
             close(plc)
         end
-        server.tls_ciphers = BeckhoffADS.SECURE_ADS_PSK_CIPHERS
+        server.tls_ciphers = ADSClient.SECURE_ADS_PSK_CIPHERS
 
         # Without `tcp_port`, Secure ADS uses port 8016
         @test SECURE_ADS_TCP_PORT == 8016
@@ -256,7 +256,7 @@ end
 end
 
 @testitem "Secure ADS: reconnect" tags = [:integration, :robustness] setup = [MockSetup] begin
-    using BeckhoffADS: reconnects, isdisconnected, local_address, TLSTransport
+    using ADSClient: reconnects, isdisconnected, local_address, TLSTransport
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start(; psk = MockSetup.TEST_PSK)
@@ -320,7 +320,7 @@ end
 end
 
 @testitem "Secure ADS: random local NetId" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: TLSTransport, local_address, decode_tls_connect_info
+    using ADSClient: TLSTransport, local_address, decode_tls_connect_info
     MockServer = MockSetup.MockServer
     server = MockServer.start(; psk = MockSetup.TEST_PSK)
     tls() = TLSTransport("127.0.0.1", server.tcp_port; psk = MockSetup.TEST_PSK, connect_timeout = 2)
@@ -359,7 +359,7 @@ end
 end
 
 @testitem "Secure ADS: connection errors" tags = [:integration, :robustness] setup = [MockSetup] begin
-    using BeckhoffADS: TLSTransport, isdisconnected, istimeout, encode_tls_connect_info,
+    using ADSClient: TLSTransport, isdisconnected, istimeout, encode_tls_connect_info,
                        TlsConnectInfo, TLSFLAG_RESPONSE
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
@@ -381,7 +381,7 @@ end
         # No cipher suite in common
         server.tls_ciphers = "PSK-AES128-CBC-SHA"
         @test_throws "TLS handshake failed" tls()
-        server.tls_ciphers = BeckhoffADS.SECURE_ADS_PSK_CIPHERS
+        server.tls_ciphers = ADSClient.SECURE_ADS_PSK_CIPHERS
 
         # TlsConnectInfo error codes
         for (code, msg) in ((1, "PLC rejected the connection: unknown TlsConnectInfo version"),
@@ -444,8 +444,8 @@ end
     end
 
     # A server that accepts TCP but never answers: timeout covering the handshake
-    listener = BeckhoffADS.Sockets.listen(BeckhoffADS.Sockets.ip"127.0.0.1", 0)
-    _, port = BeckhoffADS.Sockets.getsockname(listener)
+    listener = ADSClient.Sockets.listen(ADSClient.Sockets.ip"127.0.0.1", 0)
+    _, port = ADSClient.Sockets.getsockname(listener)
     held = []
     acc = @async while true
         s = try accept(listener) catch; break end
@@ -465,7 +465,7 @@ end
 end
 
 @testitem "Secure ADS: fragmented and glued records, notifications, peer close" tags = [:integration, :robustness] setup = [MockSetup] begin
-    using BeckhoffADS: TLSTransport, request, local_address, set_notification_sink!,
+    using ADSClient: TLSTransport, request, local_address, set_notification_sink!,
                        encode_frame, encode_notification_stream, decode_notification_stream,
                        decode_read_state_response, AMS_REQUEST, isdisconnected
     MockServer = MockSetup.MockServer

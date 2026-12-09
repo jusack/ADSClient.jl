@@ -1,5 +1,5 @@
 @testitem "Codec: primitive types" tags = [:unit] begin
-    using BeckhoffADS: plc_sizeof, decode, encode, PLCPrimitive
+    using ADSClient: plc_sizeof, decode, encode, PLCPrimitive
 
     @test plc_sizeof(Bool) == 1
     @test plc_sizeof(Int16) == 2
@@ -33,7 +33,7 @@
 end
 
 @testitem "Codec: STRING (Windows-1252, UTF-8)" tags = [:unit] begin
-    using BeckhoffADS: PLCString, decode, encode, plc_sizeof, juliatype
+    using ADSClient: PLCString, decode, encode, plc_sizeof, juliatype
 
     s5 = PLCString(5)
     @test plc_sizeof(s5) == 6
@@ -78,7 +78,7 @@ end
 end
 
 @testitem "Codec: WSTRING (UTF-16LE)" tags = [:unit] begin
-    using BeckhoffADS: PLCString, decode, encode, plc_sizeof
+    using ADSClient: PLCString, decode, encode, plc_sizeof
 
     w3 = PLCString(3; wide = true)
     @test plc_sizeof(w3) == 8
@@ -97,7 +97,7 @@ end
 
 @testitem "Codec: time types" tags = [:unit] begin
     using Dates
-    using BeckhoffADS: PLCTime, decode, encode, plc_sizeof, juliatype, plctype
+    using ADSClient: PLCTime, decode, encode, plc_sizeof, juliatype, plctype
 
     T = PLCTime(Millisecond)
     @test plc_sizeof(T) == 4 && juliatype(T) === Millisecond
@@ -155,7 +155,7 @@ end
 
 @testitem "Codec: arrays (order 1D/2D/3D, strings)" tags = [:unit] begin
     using Dates
-    using BeckhoffADS: PLCArray, PLCPrim, PLCString, PLCTime, decode, encode, plc_sizeof, juliatype
+    using ADSClient: PLCArray, PLCPrim, PLCString, PLCTime, decode, encode, plc_sizeof, juliatype
 
     a1 = PLCArray(PLCPrim(Int16), 3)
     @test plc_sizeof(a1) == 6 && juliatype(a1) === Vector{Int16}
@@ -202,7 +202,7 @@ end
 
 @testitem "Codec: parse_plctype" tags = [:unit] begin
     using Dates
-    using BeckhoffADS: parse_plctype, PLCPrim, PLCString, PLCTime, PLCArray, PLCRaw, juliatype
+    using ADSClient: parse_plctype, PLCPrim, PLCString, PLCTime, PLCArray, PLCRaw, juliatype
 
     for (name, T) in (("BOOL", Bool), ("BYTE", UInt8), ("USINT", UInt8), ("SINT", Int8),
                       ("WORD", UInt16), ("UINT", UInt16), ("INT", Int16), ("DWORD", UInt32),
@@ -256,7 +256,7 @@ end
 end
 
 @testitem "Codec: PLCRaw, PLCPrim conversion, plctype" tags = [:unit] begin
-    using BeckhoffADS: PLCRaw, PLCPrim, decode, encode, juliatype, plctype, plc_sizeof
+    using ADSClient: PLCRaw, PLCPrim, decode, encode, juliatype, plctype, plc_sizeof
 
     r = PLCRaw(3)
     @test juliatype(r) === Vector{UInt8} && plc_sizeof(r) == 3

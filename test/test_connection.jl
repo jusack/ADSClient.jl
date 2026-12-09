@@ -1,6 +1,6 @@
 @testitem "Connection: do block, state, device info, timeout!" tags = [:integration] setup = [MockSetup] begin
     using Dates
-    using BeckhoffADS: DeviceInfo, timeout, timeout!
+    using ADSClient: DeviceInfo, timeout, timeout!
     MockServer = MockSetup.MockServer
     server = MockServer.start(devicename = "MockPLC", version = v"3.1.4024")
     try
@@ -33,7 +33,7 @@
         catch ex
             ex
         end
-        @test e isa ADSError && BeckhoffADS.isdisconnected(e)
+        @test e isa ADSError && ADSClient.isdisconnected(e)
 
         # The do block also closes on an exception
         local inner
@@ -64,7 +64,7 @@
 end
 
 @testitem "Connection: raw access to primitive types via %M" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: readwrite
+    using ADSClient: readwrite
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     plc = MockSetup.connect(server)
@@ -137,7 +137,7 @@ end
 end
 
 @testitem "Connection: raw handle services" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: readwrite, ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND,
+    using ADSClient: readwrite, ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND,
                        ADSIGRP_SYM_RELEASEHND, isnotfound
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -147,13 +147,13 @@ end
     try
         hb = readwrite(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4, Vector{UInt8}(codeunits("MAIN.nCount")))
         @test length(hb) == 4
-        h = BeckhoffADS.decode(UInt32, hb)
+        h = ADSClient.decode(UInt32, hb)
         @test read(plc, ADSIGRP_SYM_VALBYHND, h, Int16) === Int16(42)
         write(plc, ADSIGRP_SYM_VALBYHND, h, Int16(-7))
         @test read(plc, ADSIGRP_SYM_VALBYHND, h, Int16) === Int16(-7)
         @test MockServer.symbol_value(server, "main.ncount") == [0xf9, 0xff]
         # Case-insensitive, trailing null byte allowed
-        h2 = BeckhoffADS.decode(UInt32, readwrite(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4,
+        h2 = ADSClient.decode(UInt32, readwrite(plc, ADSIGRP_SYM_HNDBYNAME, 0, 4,
                                                   vcat(codeunits("gvl.RSETPOINT"), 0x00)))
         @test h2 != h
         write(plc, ADSIGRP_SYM_VALBYHND, h2, 1.5)
@@ -181,8 +181,8 @@ end
 end
 
 @testitem "Connection: custom transport, length check" tags = [:unit] begin
-    using BeckhoffADS: AbstractTransport, readwrite, encode_read_response, local_address
-    import BeckhoffADS: request
+    using ADSClient: AbstractTransport, readwrite, encode_read_response, local_address
+    import ADSClient: request
 
     # Transport that returns fixed responses (exercises the abstract interface).
     mutable struct FakeTransport <: AbstractTransport

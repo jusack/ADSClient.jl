@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Notes for AI coding agents (and humans) working on BeckhoffADS.jl.
+Notes for AI coding agents (and humans) working on ADSClient.jl.
 
 ## What this is
 

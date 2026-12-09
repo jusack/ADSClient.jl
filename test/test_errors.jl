@@ -1,5 +1,5 @@
 @testitem "Error table" tags = [:unit] begin
-    using BeckhoffADS: ERRORS, ERROR_ALIASES, error_name, error_description, error_code
+    using ADSClient: ERRORS, ERROR_ALIASES, error_name, error_description, error_code
 
     @test error_name(0x6) == "ERR_TARGETPORTNOTFOUND"
     @test error_name(0x7) == "ERR_TARGETMACHINENOTFOUND"
@@ -48,7 +48,7 @@
 end
 
 @testitem "ADSError, showerror, check" tags = [:unit] begin
-    using BeckhoffADS: check
+    using ADSClient: check
 
     e = ADSError(0x710, "read MAIN.x")
     @test e isa Exception
@@ -85,7 +85,7 @@ end
 end
 
 @testitem "istimeout, isnotfound" tags = [:unit] begin
-    using BeckhoffADS: istimeout, isnotfound
+    using ADSClient: istimeout, isnotfound
     @test istimeout(ADSError(0x745))
     @test istimeout(ADSError(0x719))
     @test !istimeout(ADSError(0x710))
@@ -97,7 +97,7 @@ end
 end
 
 @testitem "isdisconnected" tags = [:unit] begin
-    using BeckhoffADS: isdisconnected
+    using ADSClient: isdisconnected
     for c in (0x0D, 0x1A, 0x748, 0x274C, 0x274D, 0x2751)
         @test isdisconnected(ADSError(c))
     end
@@ -108,7 +108,7 @@ end
 end
 
 @testitem "ProtocolError" tags = [:unit] begin
-    using BeckhoffADS: ProtocolError
+    using ADSClient: ProtocolError
     e = ProtocolError("broken")
     @test e isa Exception
     @test sprint(showerror, e) == "ProtocolError: broken"

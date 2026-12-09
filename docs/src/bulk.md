@@ -1,7 +1,7 @@
 # Bulk access
 
 ```@meta
-CurrentModule = BeckhoffADS
+CurrentModule = ADSClient
 ```
 
 Reading or writing many variables one by one costs one network round trip each. Bulk

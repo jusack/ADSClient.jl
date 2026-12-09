@@ -1,18 +1,18 @@
 using Documenter, DocumenterVitepress
-using BeckhoffADS
+using ADSClient
 
-DocMeta.setdocmeta!(BeckhoffADS, :DocTestSetup, :(using BeckhoffADS); recursive = true)
+DocMeta.setdocmeta!(ADSClient, :DocTestSetup, :(using ADSClient); recursive = true)
 
 makedocs(;
-    modules = [BeckhoffADS],
+    modules = [ADSClient],
     authors = "Justin",
-    sitename = "BeckhoffADS.jl",
+    sitename = "ADSClient.jl",
     checkdocs = :public,
     format = DocumenterVitepress.MarkdownVitepress(
-        repo = "github.com/jusack/BeckhoffADS.jl",
+        repo = "github.com/jusack/ADSClient.jl",
         devbranch = "main",
         devurl = "dev",
-        deploy_url = "https://jusack.github.io/BeckhoffADS.jl",
+        deploy_url = "https://jusack.github.io/ADSClient.jl",
     ),
     pages = [
         "Home" => "index.md",
@@ -31,7 +31,7 @@ makedocs(;
 )
 
 DocumenterVitepress.deploydocs(;
-    repo = "github.com/jusack/BeckhoffADS.jl",
+    repo = "github.com/jusack/ADSClient.jl",
     target = joinpath(@__DIR__, "build"),
     branch = "gh-pages",
     devbranch = "main",

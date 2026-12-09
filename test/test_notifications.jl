@@ -3,7 +3,7 @@
 
 @testmodule NoteSetup begin
     using Dates
-    using BeckhoffADS
+    using ADSClient
 
     "Callback that collects `(value, timestamp)` in a channel, and that channel."
     function collector()
@@ -39,14 +39,14 @@
 
     "Builds a notification frame from the server `server` to the client of `plc`."
     function note_frame(plc, server, stamps; source = AmsAddr(server.netid, server.port))
-        stream = BeckhoffADS.encode_notification_stream(stamps)
-        return BeckhoffADS.encode_frame(BeckhoffADS.local_address(plc.transport), source,
-                                        8, BeckhoffADS.AMS_REQUEST, 0, stream)
+        stream = ADSClient.encode_notification_stream(stamps)
+        return ADSClient.encode_frame(ADSClient.local_address(plc.transport), source,
+                                        8, ADSClient.AMS_REQUEST, 0, stream)
     end
 end
 
 @testitem "Notifications: arguments and request bytes" tags = [:unit] begin
-    using BeckhoffADS: _units100ns, _transmode, ADSTRANS_SERVERONCHA, ADSTRANS_SERVERCYCLE
+    using ADSClient: _units100ns, _transmode, ADSTRANS_SERVERONCHA, ADSTRANS_SERVERCYCLE
     using Dates
     @test _units100ns(0, "x") === UInt32(0)
     @test _units100ns(0.1, "x") === UInt32(1_000_000)
@@ -64,7 +64,7 @@ end
 
 @testitem "Notifications: on change and cyclic, callback and iteration" tags = [:integration] setup = [MockSetup, NoteSetup] begin
     using Dates
-    using BeckhoffADS: isregistered, received_samples, dropped_samples, decode_frame,
+    using ADSClient: isregistered, received_samples, dropped_samples, decode_frame,
                        decode_add_notification_request, ADSTRANS_SERVERONCHA,
                        ADSTRANS_SERVERCYCLE, CMD_ADD_NOTIFICATION, filetime_to_datetime
     MockServer = MockSetup.MockServer
@@ -104,7 +104,7 @@ end
         info = symbolinfo(plc, "MAIN.nCount")
         @test r.offset == info.offset
         # No notification on the symbol version (it is polled on request, `watch_program`)
-        @test !any(r -> r.group == BeckhoffADS.ADSIGRP_SYM_VERSION, reqs)
+        @test !any(r -> r.group == ADSClient.ADSIGRP_SYM_VERSION, reqs)
 
         # Without callback, typed, raw FILETIME timestamps, cyclic
         s2 = subscribe(plc, "GVL.sName", String; mode = :cyclic, cycle_time = 0.02, timestamp = UInt64)
@@ -159,7 +159,7 @@ end
 end
 
 @testitem "Notifications: by IndexGroup/IndexOffset" tags = [:integration] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: PLCString, encode
+    using ADSClient: PLCString, encode
     MockServer = MockSetup.MockServer
     next = NoteSetup.next
     server = MockServer.start()
@@ -200,7 +200,7 @@ end
 end
 
 @testitem "Notifications: batching, early samples, unknown handles, broken samples" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: unknown_notifications, subscription_error, ProtocolError, received_samples
+    using ADSClient: unknown_notifications, subscription_error, ProtocolError, received_samples
     MockServer = MockSetup.MockServer
     next = NoteSetup.next
     server = MockServer.start()
@@ -252,7 +252,7 @@ end
 end
 
 @testitem "Notifications: callback errors, slow consumers, overflow" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: callback_errors, dropped_samples, received_samples
+    using ADSClient: callback_errors, dropped_samples, received_samples
     using Logging
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -330,7 +330,7 @@ end
 end
 
 @testitem "Notifications: reconnect and symbol version" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: isregistered, subscription_error, reconnects
+    using ADSClient: isregistered, subscription_error, reconnects
     using Logging
     MockServer = MockSetup.MockServer
     next, until_value = NoteSetup.next, NoteSetup.until_value
@@ -397,7 +397,7 @@ end
 end
 
 @testitem "Notifications: program change while disconnected" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: isregistered, subscription_error
+    using ADSClient: isregistered, subscription_error
     using Logging
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -422,7 +422,7 @@ end
 end
 
 @testitem "Notifications: program change with and without watch_program" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: subscription_error
+    using ADSClient: subscription_error
     using Logging
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -472,7 +472,7 @@ end
 end
 
 @testitem "Online change: deleted and moved variables" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: subscription_error
+    using ADSClient: subscription_error
     using Logging
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -542,7 +542,7 @@ end
 end
 
 @testitem "Notifications: reconnect = false" tags = [:integration, :robustness] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: isregistered
+    using ADSClient: isregistered
     using Logging
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -567,7 +567,7 @@ end
 end
 
 @testitem "Notifications: many subscriptions, load" tags = [:integration] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: received_samples, dropped_samples, unknown_notifications
+    using ADSClient: received_samples, dropped_samples, unknown_notifications
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     n = 40
@@ -606,7 +606,7 @@ end
 end
 
 @testitem "Notifications: Secure ADS" tags = [:integration] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: isregistered, subscription_error
+    using ADSClient: isregistered, subscription_error
     using Logging
     MockServer = MockSetup.MockServer
     next = NoteSetup.next
@@ -661,7 +661,7 @@ end
 end
 
 @testitem "Notifications: sum commands" tags = [:integration] setup = [MockSetup, NoteSetup] begin
-    using BeckhoffADS: isregistered, subscription_error, Subscription, ADSBulkError
+    using ADSClient: isregistered, subscription_error, Subscription, ADSBulkError
     using Dates
     using Logging
     MockServer = MockSetup.MockServer

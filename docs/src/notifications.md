@@ -1,7 +1,7 @@
 # Notifications
 
 ```@meta
-CurrentModule = BeckhoffADS
+CurrentModule = ADSClient
 ```
 
 Instead of polling, the controller can send values itself, on change or cyclically.
@@ -9,7 +9,7 @@ Instead of polling, the controller can send values itself, on change or cyclical
 [`Subscription`](@ref).
 
 ```julia
-using BeckhoffADS, Dates
+using ADSClient, Dates
 
 # Callback: runs in its own task for every sample
 sub = subscribe(plc, "MAIN.nCount"; cycle_time = Millisecond(50)) do value, timestamp

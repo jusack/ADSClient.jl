@@ -1,6 +1,6 @@
 # Smoke test against a real controller
 
-`smoke_secure.jl` checks BeckhoffADS against a real TwinCAT 3 controller over Secure ADS
+`smoke_secure.jl` checks ADSClient against a real TwinCAT 3 controller over Secure ADS
 (TLS 1.2 with a pre-shared key, TCP port 8016, AMS port 851). It is not part of the
 automated test suite. Every step is reported as PASS or FAIL; the exit code is 1 if any
 step failed.
@@ -31,12 +31,12 @@ variables without asking.
 
 | Setting | Environment variable | Meaning |
 |---|---|---|
-| PLC address | `BECKHOFF_ADS_HOST` | IP address or name, required |
-| PLC AMS NetId | `BECKHOFF_ADS_NETID` | required |
-| Local AMS NetId | `BECKHOFF_ADS_LOCAL_NETID` | optional, see below |
-| PSK identity | `BECKHOFF_ADS_PSK_IDENTITY` | as configured on the PLC, required |
-| PSK password | `BECKHOFF_ADS_PSK_PASSWORD` | the key is derived from identity and password |
-| PSK key | `BECKHOFF_ADS_PSK_HEX` | asked only if the password is empty: the 32-byte key as 64 hex characters |
+| PLC address | `ADS_HOST` | IP address or name, required |
+| PLC AMS NetId | `ADS_NETID` | required |
+| Local AMS NetId | `ADS_LOCAL_NETID` | optional, see below |
+| PSK identity | `ADS_PSK_IDENTITY` | as configured on the PLC, required |
+| PSK password | `ADS_PSK_PASSWORD` | the key is derived from identity and password |
+| PSK key | `ADS_PSK_HEX` | asked only if the password is empty: the 32-byte key as 64 hex characters |
 
 If TwinCAT shows the key itself instead of a password, leave the password empty and enter
 the key. Key derivation from identity and password accepts ASCII only; for other

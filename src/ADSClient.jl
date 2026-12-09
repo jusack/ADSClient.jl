@@ -1,10 +1,10 @@
 """
-    BeckhoffADS
+    ADSClient
 
 Native Julia implementation of the ADS protocol (Automation Device Specification)
 for TwinCAT 3 controllers. Not a Beckhoff product.
 """
-module BeckhoffADS
+module ADSClient
 
 using Dates
 using Sockets

@@ -1,14 +1,14 @@
 # API reference
 
 ```@meta
-CurrentModule = BeckhoffADS
+CurrentModule = ADSClient
 ```
 
 Names marked as public but not exported are used with the module prefix, e.g.
-`BeckhoffADS.isdisconnected(e)`, or imported explicitly.
+`ADSClient.isdisconnected(e)`, or imported explicitly.
 
 ```@docs
-BeckhoffADS
+ADSClient
 ```
 
 ## Connections

@@ -12,7 +12,7 @@ counter, and forces a reconnect. Every step is reported as PASS or FAIL.
 The PLC needs the program `PRG_AdsSmoke` and its struct type from `test/hardware/plc`,
 which can be added to any PLC project. The script asks for the connection (address,
 NetIds, pre-shared key); pressing Enter keeps the value of an environment variable such as
-`BECKHOFF_ADS_HOST`. Run it from the repository root:
+`ADS_HOST`. Run it from the repository root:
 
 ```powershell
 julia --project=. test/hardware/smoke_secure.jl

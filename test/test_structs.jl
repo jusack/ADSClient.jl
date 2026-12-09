@@ -1,7 +1,7 @@
 # STRUCT support: AdsDatatypeEntry, PLCStruct, type resolution, access by name.
 
 @testitem "AdsDatatypeEntry: fixed byte sequence" tags = [:unit] begin
-    using BeckhoffADS: DataTypeInfo, parse_datatype_entry, encode_datatype_entry,
+    using ADSClient: DataTypeInfo, parse_datatype_entry, encode_datatype_entry,
                        DATATYPE_ENTRY_HEADER_SIZE
 
     u32(x) = reinterpret(UInt8, [htol(UInt32(x))])
@@ -46,7 +46,7 @@
 end
 
 @testitem "AdsDatatypeEntry: broken lengths" tags = [:unit] begin
-    using BeckhoffADS: DataTypeInfo, parse_datatype_entry, encode_datatype_entry, ProtocolError
+    using ADSClient: DataTypeInfo, parse_datatype_entry, encode_datatype_entry, ProtocolError
 
     good = encode_datatype_entry(DataTypeInfo("ST_P", "", 4;
                                               subitems = [DataTypeInfo("x", "INT", 2)]))
@@ -76,7 +76,7 @@ end
 end
 
 @testitem "PLCStruct: layout, padding, errors" tags = [:unit] begin
-    using BeckhoffADS: PLCStruct, PLCPrim, PLCString, PLCArray, PLCTime, PLCRaw, decode,
+    using ADSClient: PLCStruct, PLCPrim, PLCString, PLCArray, PLCTime, PLCRaw, decode,
                        encode, juliatype, plc_sizeof
     using Dates
 
@@ -143,7 +143,7 @@ end
 end
 
 @testitem "PLCBit: BIT members" tags = [:unit] begin
-    using BeckhoffADS: PLCStruct, PLCPrim, PLCBit, decode, encode, juliatype, plc_sizeof
+    using ADSClient: PLCStruct, PLCPrim, PLCBit, decode, encode, juliatype, plc_sizeof
 
     @test juliatype(PLCBit(3)) == Bool && plc_sizeof(PLCBit(3)) == 1
     @test sprint(show, PLCBit(3)) == "PLCBit(3)"
@@ -169,7 +169,7 @@ end
 
 @testitem "PLCStruct: generic axes" tags = [:unit] begin
     using OffsetArrays
-    using BeckhoffADS: PLCStruct, PLCPrim, PLCArray, decode, encode
+    using ADSClient: PLCStruct, PLCPrim, PLCArray, decode, encode
 
     pnt = PLCStruct([(:x, 0, PLCPrim(Int16)), (:y, 2, PLCPrim(Int16))], 4; name = "ST_Pt")
     pt = PLCStruct([(:n, 0, PLCPrim(UInt8)), (:a, 2, PLCArray(PLCPrim(Int16), 3)),
@@ -191,7 +191,7 @@ end
 end
 
 @testitem "Type resolution from data type information" tags = [:unit] begin
-    using BeckhoffADS: DataTypeInfo, PLCStruct, PLCPrim, PLCArray, PLCRaw, PLCString, PLCBit,
+    using ADSClient: DataTypeInfo, PLCStruct, PLCPrim, PLCArray, PLCRaw, PLCString, PLCBit,
                        _build_type, juliatype, decode, encode
 
     T(name, typename, size; kw...) = DataTypeInfo(name, typename, size; kw...)
@@ -368,7 +368,7 @@ end
         # datatypeinfo for a type not in the cache, unknown type
         @test datatypeinfo(plc, "E_Mode").typename == "INT"
         e = try datatypeinfo(plc, "ST_Nope") catch ex ex end
-        @test e isa ADSError && BeckhoffADS.isnotfound(e)
+        @test e isa ADSError && ADSClient.isnotfound(e)
     finally
         close(plc)
         close(server)
@@ -388,11 +388,11 @@ end
     p(x, e) = (x = Float32(x), e = UInt32(e))
     pts = [p(1, 1), p(2, 4000000000), p(3, 1)]
     MockServer.add_symbol!(server, "MAIN.aPts", "ARRAY [-1..1] OF ST_Pt", 24;
-                           value = BeckhoffADS.encode(BeckhoffADS.PLCArray(
+                           value = ADSClient.encode(ADSClient.PLCArray(
                                MockServer.mock_plctype(server, "ST_Pt"), 3), pts))
     grid = [p(i, j) for i in 1:2, j in 1:3]
     MockServer.add_symbol!(server, "MAIN.aGrid", "ARRAY [0..1, 0..2] OF ST_Pt", 48;
-                           value = BeckhoffADS.encode(BeckhoffADS.PLCArray(
+                           value = ADSClient.encode(ADSClient.PLCArray(
                                MockServer.mock_plctype(server, "ST_Pt"), (2, 3)), grid))
     MockServer.add_struct_symbol!(server, "MAIN.aSym", "ARRAY [0..GVL.N] OF ST_Pt", pts[1:2])
     plc = MockSetup.connect(server)
@@ -421,7 +421,7 @@ end
 end
 
 @testitem "Structs: unsupported members, broken type information" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: DataTypeInfo, ADSIGRP_SYM_DT_INFOBYNAMEEX
+    using ADSClient: DataTypeInfo, ADSIGRP_SYM_DT_INFOBYNAMEEX
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     M(name, typename, size, offset) = DataTypeInfo(name, typename, size; offset)
@@ -438,9 +438,9 @@ end
     MockServer.add_symbol!(server, "MAIN.stGap", "ST_Gap", 4)
     MockServer.add_symbol!(server, "MAIN.stSize", "ST_Ok", 4)          # PLC reports 4, type has 2
     MockServer.add_symbol!(server, "MAIN.pInt", "POINTER TO INT", 8; value = UInt8.(1:8))
-    MockServer.add_symbol!(server, "MAIN.uVal", "U_Val", 4; value = BeckhoffADS.encode(1.5f0))
+    MockServer.add_symbol!(server, "MAIN.uVal", "U_Val", 4; value = ADSClient.encode(1.5f0))
     MockServer.add_symbol!(server, "MAIN.fbCount", "FB_Count", 16;
-                           value = vcat(fill(0xaa, 8), BeckhoffADS.encode(Int32(9)), 0x01, zeros(UInt8, 3)))
+                           value = vcat(fill(0xaa, 8), ADSClient.encode(Int32(9)), 0x01, zeros(UInt8, 3)))
     MockServer.add_symbol!(server, "MAIN.stBroken", "ST_Broken", 2)
     MockServer.add_datatype!(server, DataTypeInfo("ST_Broken", "", 2; subitems = [M("x", "INT", 2, 0)]))
     plc = MockSetup.connect(server)
@@ -481,7 +481,7 @@ end
 end
 
 @testitem "Structs: BIT members and BIT variables" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: DataTypeInfo
+    using ADSClient: DataTypeInfo
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     M(name, typename, size, offset, flags) = DataTypeInfo(name, typename, size; offset, flags)
@@ -561,7 +561,7 @@ end
         MockServer.disconnect_clients!(server)
         @test MockSetup.waitfor(() -> !isconnected(plc))
         @test read(plc, "MAIN.st") === (n = Int16(3),)
-        @test BeckhoffADS.reconnects(plc) == 1
+        @test ADSClient.reconnects(plc) == 1
         @test dtqueries() == q + 1
 
         # New PLC program with a different layout of ST_V: the connection closes
@@ -590,7 +590,7 @@ end
         write(plc, "MAIN.stP", (b = false, y = -2.0))
         @test read(plc, "MAIN.stP") === (b = false, y = -2.0)
         @test MockServer.symbol_value(server, "MAIN.stP") ==
-              vcat(zeros(UInt8, 8), BeckhoffADS.encode(-2.0))
+              vcat(zeros(UInt8, 8), ADSClient.encode(-2.0))
     finally
         close(plc)
         close(server)

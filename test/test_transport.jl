@@ -1,5 +1,5 @@
 @testitem "Transport: request/response, address, show" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: TCPTransport, request, local_address, decode_read_state_response,
+    using ADSClient: TCPTransport, request, local_address, decode_read_state_response,
                        decode_read_device_info_response, DeviceInfo
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -10,7 +10,7 @@
             @test local_address(t) == AmsAddr(MockSetup.CLIENT_NETID, 30123)
             p = request(t, MockSetup.target(server), 4, UInt8[]; timeout = 1)
             @test decode_read_state_response(p) == (0, ADSSTATE_RUN, 0)
-            p = request(t, MockSetup.target(server), 1, UInt8[]; timeout = BeckhoffADS.Dates.Second(1))
+            p = request(t, MockSetup.target(server), 1, UInt8[]; timeout = ADSClient.Dates.Second(1))
             @test decode_read_device_info_response(p)[2] == DeviceInfo("MockPLC", v"3.1.4024")
             s = sprint(show, t)
             @test occursin("TCPTransport(127.0.0.1:$(server.tcp_port)", s)
@@ -34,7 +34,7 @@
 end
 
 @testitem "Transport: many concurrent requests" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: request, encode_write_request, decode_write_response,
+    using ADSClient: request, encode_write_request, decode_write_response,
                        encode_read_request, decode_read_response
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -68,7 +68,7 @@ end
 end
 
 @testitem "Transport: timeout, late response, fragmented" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: request, istimeout, encode_read_request, decode_read_response
+    using ADSClient: request, istimeout, encode_read_request, decode_read_response
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     t = MockSetup.transport(server)
@@ -113,7 +113,7 @@ end
         end
         request(t, tgt, 4, UInt8[]; timeout = 1)
         request(t, tgt, 4, UInt8[]; timeout = 1)
-        ids = [BeckhoffADS.decode_frame(f)[1].invokeid for f in MockServer.received_frames(server)[end-1:end]]
+        ids = [ADSClient.decode_frame(f)[1].invokeid for f in MockServer.received_frames(server)[end-1:end]]
         @test ids == [typemax(UInt32), 0x00000001]
     finally
         close(t)
@@ -122,7 +122,7 @@ end
 end
 
 @testitem "Transport: connection loss and garbage from the server" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: request, isdisconnected
+    using ADSClient: request, isdisconnected
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     tgt = MockSetup.target(server)
@@ -175,7 +175,7 @@ end
 end
 
 @testitem "Transport: command id, notifications" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: request, encode_frame, decode_frame, AMS_RESPONSE, AMS_REQUEST,
+    using ADSClient: request, encode_frame, decode_frame, AMS_RESPONSE, AMS_REQUEST,
                        set_notification_sink!, local_address, encode_notification_stream,
                        decode_notification_stream
     MockServer = MockSetup.MockServer
@@ -229,7 +229,7 @@ end
 
 @testitem "Transport: failed connection setup is reported cleanly" tags = [:integration] begin
     using Sockets
-    using BeckhoffADS: TCPTransport, isdisconnected
+    using ADSClient: TCPTransport, isdisconnected
     # Bind a port and release it again: nobody listens there afterwards.
     l = listen(ip"127.0.0.1", 0)
     _, port = getsockname(l)
@@ -249,7 +249,7 @@ end
 end
 
 @testitem "Transport: overlapping requests, timeouts, close while idle" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: request, isdisconnected, istimeout
+    using ADSClient: request, isdisconnected, istimeout
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     tgt = MockSetup.target(server)

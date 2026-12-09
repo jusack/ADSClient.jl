@@ -103,7 +103,7 @@ end
 end
 
 @testitem "DeviceInfo" tags = [:unit] begin
-    using BeckhoffADS: DeviceInfo
+    using ADSClient: DeviceInfo
     d = DeviceInfo("Plc30 App", v"3.1.4024")
     @test d.name == "Plc30 App"
     @test d.version == v"3.1.4024"

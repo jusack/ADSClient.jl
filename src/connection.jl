@@ -277,7 +277,7 @@ function Base.close(plc::ADSConnection)
                 e isa ADSError || rethrow()
                 # Not thrown: `close` often runs in a `finally` or at the end of a `do`
                 # block, where it would replace the error that is already on its way.
-                @warn "BeckhoffADS: releasing $(length(handles)) symbol handles on close failed" exception = e
+                @warn "ADSClient: releasing $(length(handles)) symbol handles on close failed" exception = e
             end
         end
     finally
@@ -393,7 +393,7 @@ function _program_changed!(plc::ADSConnection, context::AbstractString, detail::
         return true
     end
     if isfirst
-        @error "BeckhoffADS: the PLC program of $(plc.target) has changed ($detail); connection closed"
+        @error "ADSClient: the PLC program of $(plc.target) has changed ($detail); connection closed"
         close(plc)
         return err
     end

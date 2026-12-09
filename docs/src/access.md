@@ -1,8 +1,8 @@
 # Reading and writing
 
 ```@meta
-CurrentModule = BeckhoffADS
-DocTestSetup = :(using BeckhoffADS)
+CurrentModule = ADSClient
+DocTestSetup = :(using ADSClient)
 ```
 
 ## By symbol name
@@ -69,18 +69,18 @@ STRING variables use Windows-1252 by default; pass `string_encoding = :utf8` to
 The type descriptions are available directly:
 
 ```jldoctest
-julia> pt = BeckhoffADS.parse_plctype("ARRAY [0..2] OF INT", 6)
+julia> pt = ADSClient.parse_plctype("ARRAY [0..2] OF INT", 6)
 PLCArray(PLCPrim(Int16), (3,); lower = (0,))
 
-julia> BeckhoffADS.juliatype(pt)
+julia> ADSClient.juliatype(pt)
 Vector{Int16} (alias for Array{Int16, 1})
 
-julia> BeckhoffADS.encode(Int16(-2))
+julia> ADSClient.encode(Int16(-2))
 2-element Vector{UInt8}:
  0xfe
  0xff
 
-julia> BeckhoffADS.decode(Int16, UInt8[0xfe, 0xff])
+julia> ADSClient.decode(Int16, UInt8[0xfe, 0xff])
 -2
 ```
 

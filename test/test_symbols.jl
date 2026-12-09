@@ -1,7 +1,7 @@
 # Symbol information, access by name, ADSSymbol, handle cache.
 
 @testitem "AdsSymbolEntry: fixed byte sequence" tags = [:unit] begin
-    using BeckhoffADS: parse_symbol_entry, encode_symbol_entry, SymbolInfo
+    using ADSClient: parse_symbol_entry, encode_symbol_entry, SymbolInfo
 
     # By hand: entryLength 52, group 0x4040, offset 0x1000, size 2, data type 2,
     # flags 0x08, lengths 6/3/6, "MAIN.n\0" "INT\0" "Café 1\0", 4 extra bytes. The comment
@@ -28,7 +28,7 @@
 end
 
 @testitem "AdsSymbolEntry: broken lengths" tags = [:unit] begin
-    using BeckhoffADS: parse_symbol_entry, encode_symbol_entry, SymbolInfo, ProtocolError
+    using ADSClient: parse_symbol_entry, encode_symbol_entry, SymbolInfo, ProtocolError
 
     good = encode_symbol_entry(SymbolInfo("MAIN.n", "INT", 2, 0x4040, 0, 2, 0, ""))
     @test length(good) == 30 + 7 + 4 + 1
@@ -198,7 +198,7 @@ end
 end
 
 @testitem "Symbols: unknown symbol" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: isnotfound
+    using ADSClient: isnotfound
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     plc = MockSetup.connect(server)
@@ -259,7 +259,7 @@ end
 end
 
 @testitem "Symbols: a program change closes the connection" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: isdisconnected
+    using ADSClient: isdisconnected
     using Logging
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -373,7 +373,7 @@ end
         plc = MockSetup.connect(server)
         read(plc, ["GVL.v1", "GVL.v2"])
         server.readwrite_hook = (g, o, res, out) ->
-            g == 0xF081 ? (res, vcat(BeckhoffADS.encode(UInt32(0)), BeckhoffADS.encode(UInt32(0x710)))) : (res, out)
+            g == 0xF081 ? (res, vcat(ADSClient.encode(UInt32(0)), ADSClient.encode(UInt32(0x710)))) : (res, out)
         @test_logs (:warn, r"releasing 2 symbol handles on close failed") close(plc)
         @test !isopen(plc.transport)
         server.readwrite_hook = nothing
@@ -412,7 +412,7 @@ end
 end
 
 @testitem "MockServer: INFOBYNAMEEX, symbol area, symbol version" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: readwrite, parse_symbol_entry
+    using ADSClient: readwrite, parse_symbol_entry
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_symbol!(server, "MAIN.x", "WORD", 2; value = UInt8[0x34, 0x12],
@@ -435,14 +435,14 @@ end
         @test e isa ADSError && e.code == 0x710
         @test read(plc, 0xF008, 0, UInt8) == 0x01
         # bump_symbol_version! invalidates the handle (0x711), new handles work
-        h = BeckhoffADS.decode(UInt32, readwrite(plc, 0xF003, 0, 4, Vector{UInt8}(codeunits("MAIN.x"))))
+        h = ADSClient.decode(UInt32, readwrite(plc, 0xF003, 0, 4, Vector{UInt8}(codeunits("MAIN.x"))))
         MockServer.bump_symbol_version!(server)
         @test read(plc, 0xF008, 0, UInt8) == 0x02
         e = try read(plc, 0xF005, h, UInt16) catch ex ex end
         @test e isa ADSError && e.code == 0x711
         e = try write(plc, 0xF006, 0, h) catch ex ex end
         @test e isa ADSError && e.code == 0x711
-        h2 = BeckhoffADS.decode(UInt32, readwrite(plc, 0xF003, 0, 4, Vector{UInt8}(codeunits("MAIN.x"))))
+        h2 = ADSClient.decode(UInt32, readwrite(plc, 0xF003, 0, 4, Vector{UInt8}(codeunits("MAIN.x"))))
         @test read(plc, 0xF005, h2, UInt16) == 0xab34
         @test MockServer.handle_count(server) == 1
     finally
@@ -452,7 +452,7 @@ end
 end
 
 @testitem "Symbol and data type tables" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: SymbolInfo, DataTypeInfo, encode_symbol_entry, ProtocolError
+    using ADSClient: SymbolInfo, DataTypeInfo, encode_symbol_entry, ProtocolError
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.nCount", "DINT", Int32(1))
@@ -493,7 +493,7 @@ end
 end
 
 @testitem "Symbol table: broken tables" tags = [:unit] begin
-    using BeckhoffADS: SymbolInfo, encode_symbol_entry, ProtocolError, _split_table
+    using ADSClient: SymbolInfo, encode_symbol_entry, ProtocolError, _split_table
     e1 = encode_symbol_entry(SymbolInfo("MAIN.a", "INT", 2, 0x4040, 0, 2, 8, ""))
     e2 = encode_symbol_entry(SymbolInfo("MAIN.b", "DINT", 4, 0x4040, 2, 3, 8, ""))
     @test _split_table(vcat(e1, e2), 2, "t") == [e1, e2]

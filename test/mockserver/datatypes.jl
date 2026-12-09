@@ -4,7 +4,7 @@
 # aligned to its natural alignment, at most 8 bytes; the struct size rounded up to the
 # largest alignment of its members).
 
-using BeckhoffADS: DataTypeInfo, encode_datatype_entry, ADSIGRP_SYM_DT_INFOBYNAMEEX,
+using ADSClient: DataTypeInfo, encode_datatype_entry, ADSIGRP_SYM_DT_INFOBYNAMEEX,
                    PLCPrim, PLCTime, PLCString, PLCArray, PLCType, plc_sizeof
 
 "Flags of a data type entry for a type (ADSDATATYPEFLAG_DATATYPE)."
@@ -67,9 +67,9 @@ end
 
 # (size, alignment) of a type: codec types, arrays, and types in the table.
 function _layout(s::Server, typename::AbstractString, pack::Integer)
-    pt = BeckhoffADS._parse_plctype(typename)
+    pt = ADSClient._parse_plctype(typename)
     pt === nothing || return plc_sizeof(pt), min(_align(pt), pack)
-    a = BeckhoffADS._parse_array_name(typename)
+    a = ADSClient._parse_array_name(typename)
     if a !== nothing
         sz, al = _layout(s, a[3], pack)
         return sz * prod(a[1]), al
@@ -120,13 +120,13 @@ Adds an ENUM type with base type `base` (e.g. `"INT"`); `values` is a list of
 `name => integer` written as enum information after the entry.
 """
 function add_enum_type!(s::Server, name::AbstractString, base::AbstractString, values)
-    pt = BeckhoffADS._parse_plctype(base)
+    pt = ADSClient._parse_plctype(base)
     pt isa PLCPrim || throw(ArgumentError("enum base type must be an integer type: $base"))
     io = IOBuffer()
     write(io, htol(UInt16(length(values))))
     for (n, v) in values
         write(io, UInt8(ncodeunits(n)), codeunits(n), 0x00)
-        write(io, BeckhoffADS.encode(pt, v))
+        write(io, ADSClient.encode(pt, v))
     end
     info = DataTypeInfo(name, base, plc_sizeof(pt); flags = DTFLAG_DATATYPE | DTFLAG_ENUMINFOS)
     return add_datatype!(s, info; extra = take!(io))
@@ -163,7 +163,7 @@ Type description of a type in the table, built with the package's resolver.
 function mock_plctype(s::Server, typename::AbstractString)
     info = get_datatype(s, typename)
     info === nothing && throw(ArgumentError("mock server: unknown type $typename"))
-    return BeckhoffADS._build_type(n -> get_datatype(s, n), typename, info.size, typename)
+    return ADSClient._build_type(n -> get_datatype(s, n), typename, info.size, typename)
 end
 
 """
@@ -175,6 +175,6 @@ Adds a variable of a type in the table; its bytes are `value` encoded with
 function add_struct_symbol!(s::Server, name::AbstractString, typename::AbstractString, value;
                             encoding::Symbol = :windows1252)
     bytes = value isa AbstractVector{UInt8} ? Vector{UInt8}(value) :
-            BeckhoffADS.encode(mock_plctype(s, typename), value; encoding)
+            ADSClient.encode(mock_plctype(s, typename), value; encoding)
     return add_symbol!(s, name, typename, length(bytes); value = bytes)
 end

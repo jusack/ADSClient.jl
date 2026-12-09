@@ -1,24 +1,24 @@
-# BeckhoffADS.jl
+# ADSClient.jl
 
 Native Julia implementation of the ADS protocol (Automation Device Specification)
 for communicating with remote TwinCAT 3 controllers. No binary dependencies;
 runs wherever Julia runs.
 
-**Documentation:** <https://jusack.github.io/BeckhoffADS.jl/dev/>
+**Documentation:** <https://jusack.github.io/ADSClient.jl/dev/>
 
 > **Status:** under development. Secure ADS with a pre-shared key, reading and writing by
 > symbol name (including structs, enums, aliases and time types), sum commands, the symbol
 > and data type tables, and notifications have been tested against TwinCAT 3.1.4026.
 > Everything else, including plain AMS/TCP, has only been tested against a mock server.
 
-BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
+ADSClient.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
 
 ## Quick example
 
 ```julia
-using BeckhoffADS, Dates
-using BeckhoffADS: isdisconnected, istimeout
+using ADSClient, Dates
+using ADSClient: isdisconnected, istimeout
 
 # AMS NetId and AMS port of the controller, IP address in `host`
 plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10",

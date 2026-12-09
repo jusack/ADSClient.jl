@@ -2,7 +2,7 @@
 # (little-endian, AMS/TCP header 6 bytes, AMS header 32 bytes), not produced by the encoder.
 
 @testitem "Frame: fixed byte sequence" tags = [:unit] begin
-    using BeckhoffADS: encode_frame, decode_frame, decode_tcp_header, decode_ams_header,
+    using ADSClient: encode_frame, decode_frame, decode_tcp_header, decode_ams_header,
                        decode_ams_packet, encode_ams_header, AmsHeader, AMS_HEADER_SIZE,
                        AMS_TCP_HEADER_SIZE, CMD_READ, AMS_REQUEST
 
@@ -52,7 +52,7 @@
 end
 
 @testitem "Frame: negative tests" tags = [:unit] begin
-    using BeckhoffADS: decode_tcp_header, decode_ams_header, decode_frame, ProtocolError,
+    using ADSClient: decode_tcp_header, decode_ams_header, decode_frame, ProtocolError,
                        MAX_FRAME_SIZE, encode_frame
 
     @test MAX_FRAME_SIZE == 16 * 1024 * 1024
@@ -91,7 +91,7 @@ end
 end
 
 @testitem "ReadDeviceInfo" tags = [:unit] begin
-    using BeckhoffADS: encode_read_device_info_request, decode_read_device_info_request,
+    using ADSClient: encode_read_device_info_request, decode_read_device_info_request,
                        encode_read_device_info_response, decode_read_device_info_response,
                        DeviceInfo, ProtocolError
 
@@ -129,7 +129,7 @@ end
 end
 
 @testitem "Read" tags = [:unit] begin
-    using BeckhoffADS: encode_read_request, decode_read_request, encode_read_response,
+    using ADSClient: encode_read_request, decode_read_request, encode_read_response,
                        decode_read_response, ProtocolError
 
     req = hex2bytes("05f00000" * "78563412" * "04000000")
@@ -162,7 +162,7 @@ end
 end
 
 @testitem "Write" tags = [:unit] begin
-    using BeckhoffADS: encode_write_request, decode_write_request, encode_write_response,
+    using ADSClient: encode_write_request, decode_write_request, encode_write_response,
                        decode_write_response, ProtocolError
 
     req = hex2bytes("20400000" * "0a000000" * "02000000" * "aabb")
@@ -182,7 +182,7 @@ end
 end
 
 @testitem "ReadState" tags = [:unit] begin
-    using BeckhoffADS: encode_read_state_request, decode_read_state_request,
+    using ADSClient: encode_read_state_request, decode_read_state_request,
                        encode_read_state_response, decode_read_state_response, ProtocolError
 
     @test encode_read_state_request() == UInt8[]
@@ -201,7 +201,7 @@ end
 end
 
 @testitem "WriteControl" tags = [:unit] begin
-    using BeckhoffADS: encode_write_control_request, decode_write_control_request,
+    using ADSClient: encode_write_control_request, decode_write_control_request,
                        encode_write_control_response, decode_write_control_response,
                        ProtocolError
 
@@ -221,7 +221,7 @@ end
 end
 
 @testitem "AddDeviceNotification" tags = [:unit] begin
-    using BeckhoffADS: encode_add_notification_request, decode_add_notification_request,
+    using ADSClient: encode_add_notification_request, decode_add_notification_request,
                        encode_add_notification_response, decode_add_notification_response,
                        ProtocolError, ADSTRANS_SERVERONCHA, ADSTRANS_SERVERCYCLE
 
@@ -248,7 +248,7 @@ end
 end
 
 @testitem "DeleteDeviceNotification" tags = [:unit] begin
-    using BeckhoffADS: encode_delete_notification_request, decode_delete_notification_request,
+    using ADSClient: encode_delete_notification_request, decode_delete_notification_request,
                        encode_delete_notification_response, decode_delete_notification_response,
                        ProtocolError
 
@@ -263,7 +263,7 @@ end
 end
 
 @testitem "ReadWrite" tags = [:unit] begin
-    using BeckhoffADS: encode_readwrite_request, decode_readwrite_request,
+    using ADSClient: encode_readwrite_request, decode_readwrite_request,
                        encode_readwrite_response, decode_readwrite_response, ProtocolError,
                        ADSIGRP_SYM_HNDBYNAME
 
@@ -287,7 +287,7 @@ end
 end
 
 @testitem "Notification data stream" tags = [:unit] begin
-    using BeckhoffADS: encode_notification_stream, decode_notification_stream, ProtocolError,
+    using ADSClient: encode_notification_stream, decode_notification_stream, ProtocolError,
                        filetime_to_datetime
     using Dates
 
@@ -345,7 +345,7 @@ end
 end
 
 @testitem "FILETIME" tags = [:unit] begin
-    using BeckhoffADS: filetime_to_datetime, datetime_to_filetime
+    using ADSClient: filetime_to_datetime, datetime_to_filetime
     using Dates
 
     @test filetime_to_datetime(0) == DateTime(1601, 1, 1)
@@ -362,7 +362,7 @@ end
 end
 
 @testitem "Constants" tags = [:unit] begin
-    using BeckhoffADS: ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND, ADSIGRP_SYM_RELEASEHND,
+    using ADSClient: ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND, ADSIGRP_SYM_RELEASEHND,
                        ADSIGRP_SYM_VERSION, ADSIGRP_SYM_INFOBYNAMEEX, ADSIGRP_SYM_UPLOAD,
                        ADSIGRP_SYM_UPLOADINFO2, ADSIGRP_SUMUP_READ, ADSIGRP_SUMUP_WRITE,
                        ADSIGRP_SUMUP_READWRITE, ADSIGRP_SUMUP_ADDDEVNOTE,

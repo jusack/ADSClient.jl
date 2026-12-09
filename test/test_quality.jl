@@ -1,11 +1,11 @@
 @testitem "Aqua" tags = [:quality] begin
     using Aqua
-    Aqua.test_all(BeckhoffADS)
+    Aqua.test_all(ADSClient)
 end
 
 @testitem "Generic axes: offset arrays and views" tags = [:unit] begin
     using OffsetArrays
-    using BeckhoffADS: decode, encode, PLCArray, PLCPrim, PLCRaw, PLCString, SymbolInfo,
+    using ADSClient: decode, encode, PLCArray, PLCPrim, PLCRaw, PLCString, SymbolInfo,
                        parse_symbol_entry, encode_symbol_entry, decode_frame, encode_frame,
                        encode_write_request, decode_write_request, encode_readwrite_request,
                        decode_readwrite_request, decode_read_response, encode_read_response
@@ -85,8 +85,8 @@ end
         @test collect(buf) == UInt8[9, 8, 7, 6] && axes(buf) == (6:9,)
         vbuf = view(zeros(UInt8, 6), 2:5)
         @test read!(plc, 0x4020, 0, vbuf) == UInt8[9, 8, 7, 6]
-        @test BeckhoffADS.readwrite(plc, 0xF080, 1, 8, OffsetArray(vcat(BeckhoffADS.encode(UInt32(0x4020)),
-                        BeckhoffADS.encode(UInt32(0)), BeckhoffADS.encode(UInt32(4))), 3))[5:8] == UInt8[9, 8, 7, 6]
+        @test ADSClient.readwrite(plc, 0xF080, 1, 8, OffsetArray(vcat(ADSClient.encode(UInt32(0x4020)),
+                        ADSClient.encode(UInt32(0)), ADSClient.encode(UInt32(4))), 3))[5:8] == UInt8[9, 8, 7, 6]
         write(plc, "GVL.arr", OffsetArray(Int16[5, 6, 7, 8], -1))
         @test read(plc, "GVL.arr") == Int16[5, 6, 7, 8]
         write(plc, "GVL.arr", view(Int16[0, 4, 3, 2, 1], 2:5))
@@ -110,7 +110,7 @@ end
 
 @testitem "Error messages for wrong arguments" tags = [:integration] setup = [MockSetup] begin
     using Dates
-    using BeckhoffADS: encode, decode, PLCString, PLCArray, PLCPrim, parse_plctype, symbol,
+    using ADSClient: encode, decode, PLCString, PLCArray, PLCPrim, parse_plctype, symbol,
                        timeout!, sum_read
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -120,7 +120,7 @@ end
     try
         @test_throws "AmsNetId needs exactly 6 dot-separated numbers" AmsNetId("1.2.3")
         @test_throws "is greater than 255" AmsNetId("1.2.3.4.5.256")
-        @test_throws "TCP port outside 1–65535" BeckhoffADS.TCPTransport("127.0.0.1", 0)
+        @test_throws "TCP port outside 1–65535" ADSClient.TCPTransport("127.0.0.1", 0)
         @test_throws "duration must be finite and > 0" timeout!(plc, 0)
         @test_throws "duration must be finite and > 0" timeout!(plc, Millisecond(-5))
         @test_throws "unknown string encoding :latin1" encode(PLCString(4), "a"; encoding = :latin1)

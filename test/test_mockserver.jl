@@ -2,7 +2,7 @@
 
 @testitem "MockServer: raw commands" tags = [:integration] setup = [MockSetup] begin
     using Sockets
-    using BeckhoffADS: encode_frame, AMS_REQUEST, AMS_RESPONSE, DeviceInfo,
+    using ADSClient: encode_frame, AMS_REQUEST, AMS_RESPONSE, DeviceInfo,
                        decode_read_device_info_response, decode_read_state_response,
                        encode_write_control_request, decode_write_control_response,
                        encode_read_request, decode_read_response, encode_write_request,
@@ -90,7 +90,7 @@ end
 
 @testitem "MockServer: broken frames, several clients, close" tags = [:integration] setup = [MockSetup] begin
     using Sockets
-    using BeckhoffADS: decode_read_state_response
+    using ADSClient: decode_read_state_response
     MockServer = MockSetup.MockServer
     raw_request = MockSetup.raw_request
 

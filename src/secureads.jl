@@ -197,7 +197,7 @@ function _default_tls_hostname()
     name = map(c -> (isascii(c) && (isletter(c) || isdigit(c) || c in "-_.")) ? c : '-',
                gethostname())
     name = first(name, 31)
-    return isempty(name) ? "BeckhoffADS" : name
+    return isempty(name) ? "ADSClient" : name
 end
 
 # ---------------------------------------------------------------------------

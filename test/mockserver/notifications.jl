@@ -132,7 +132,7 @@ end
 
 function _note_add(s::Server, conn, wlock::ReentrantLock, h::AmsHeader, payload::Vector{UInt8})
     req = decode_add_notification_request(payload)
-    req.mode in (BeckhoffADS.ADSTRANS_SERVERCYCLE, BeckhoffADS.ADSTRANS_SERVERONCHA) ||
+    req.mode in (ADSClient.ADSTRANS_SERVERCYCLE, ADSClient.ADSTRANS_SERVERONCHA) ||
         return encode_add_notification_response(ADSERR_DEVICE_INVALIDPARM, 0)
     req.len >= 1 || return encode_add_notification_response(ADSERR_DEVICE_INVALIDSIZE, 0)
     r, _ = handle_read(s, req.group, req.offset, req.len)
@@ -142,7 +142,7 @@ function _note_add(s::Server, conn, wlock::ReentrantLock, h::AmsHeader, payload:
         st.next_handle += UInt32(1)
         st.subs[st.next_handle] = _NoteSub(st.next_handle, conn, wlock, h.source, h.target,
                                            req.group, req.offset, req.len,
-                                           req.mode == BeckhoffADS.ADSTRANS_SERVERCYCLE,
+                                           req.mode == ADSClient.ADSTRANS_SERVERCYCLE,
                                            req.cycletime / 1e7, req.maxdelay / 1e7, nothing,
                                            time(), Tuple{UInt64,Vector{UInt8}}[], 0.0)
         st.adds += 1
@@ -220,9 +220,9 @@ function _note_round(s::Server)
         end
     end
     for (sock, (sub, stamps)) in out
-        stream = BeckhoffADS.encode_notification_stream(sort!([(t, v) for (t, v) in stamps]; by = first))
-        frame = encode_frame(sub.client, sub.server, BeckhoffADS.CMD_NOTIFICATION,
-                             BeckhoffADS.AMS_REQUEST, 0, stream)
+        stream = ADSClient.encode_notification_stream(sort!([(t, v) for (t, v) in stamps]; by = first))
+        frame = encode_frame(sub.client, sub.server, ADSClient.CMD_NOTIFICATION,
+                             ADSClient.AMS_REQUEST, 0, stream)
         ok = try
             lock(sub.wlock) do
                 _wire_write(sub.conn, _wire_frame(sub.conn, frame))

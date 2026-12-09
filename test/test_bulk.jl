@@ -2,7 +2,7 @@
 
 @testitem "Sum: layout of the sent bytes (derived by hand)" tags = [:integration] setup = [MockSetup] begin
     using Sockets
-    using BeckhoffADS: sum_read, sum_write, sum_readwrite, encode_readwrite_request,
+    using ADSClient: sum_read, sum_write, sum_readwrite, encode_readwrite_request,
                        decode_readwrite_response
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -60,7 +60,7 @@
 end
 
 @testitem "Sum: partial errors, nesting, empty list" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: sum_read, sum_write, sum_readwrite
+    using ADSClient: sum_read, sum_write, sum_readwrite
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     plc = MockSetup.connect(server)
@@ -89,7 +89,7 @@ end
 end
 
 @testitem "Sum: splitting (500 entries, size limit)" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: sum_read, sum_write
+    using ADSClient: sum_read, sum_write
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     plc = MockSetup.connect(server)
@@ -128,7 +128,7 @@ end
 end
 
 @testitem "Sum: broken responses" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: sum_read, sum_write, sum_readwrite, ProtocolError
+    using ADSClient: sum_read, sum_write, sum_readwrite, ProtocolError
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "A.b", "INT", 5)
@@ -169,7 +169,7 @@ end
 end
 
 @testitem "Bulk: read/write by name, NamedTuple, per-entry errors" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: ADSBulkError, isnotfound
+    using ADSClient: ADSBulkError, isnotfound
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.a", "INT", 1)
@@ -417,7 +417,7 @@ end
 end
 
 @testitem "SymbolGroup: error cases, show, empty group" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: ADSBulkError
+    using ADSClient: ADSBulkError
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.a", "INT", 1)
@@ -435,7 +435,7 @@ end
         @test_throws ArgumentError SymbolGroup(plc, ["MAIN.a"]; onerror = :whatever)
         close(plc)
         e = try read(SymbolGroup(plc, ["MAIN.a"])) catch ex ex end
-        @test e isa ADSError && BeckhoffADS.isdisconnected(e)
+        @test e isa ADSError && ADSClient.isdisconnected(e)
     finally
         close(plc)
         close(server)
@@ -444,7 +444,7 @@ end
 
 @testitem "Bulk: a decoding error in one entry does not abort the access" tags = [:integration] setup = [MockSetup] begin
     using Dates
-    using BeckhoffADS: ADSBulkError
+    using ADSClient: ADSBulkError
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.a", "INT", 1)

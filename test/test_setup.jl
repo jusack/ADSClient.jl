@@ -6,8 +6,8 @@
     using Sockets
     using Dates
     using Logging
-    using BeckhoffADS
-    using BeckhoffADS: AMS_TCP_HEADER_SIZE, decode_tcp_header, decode_frame, encode_frame,
+    using ADSClient
+    using ADSClient: AMS_TCP_HEADER_SIZE, decode_tcp_header, decode_frame, encode_frame,
                        AMS_REQUEST
 
     "Fixed client NetId for the tests."
@@ -20,7 +20,7 @@
 
     "Transport to the mock server."
     transport(server; kw...) =
-        BeckhoffADS.TCPTransport("127.0.0.1", server.tcp_port; local_netid = CLIENT_NETID, kw...)
+        ADSClient.TCPTransport("127.0.0.1", server.tcp_port; local_netid = CLIENT_NETID, kw...)
 
     "Made-up pre-shared key for the Secure ADS tests."
     const TEST_PSK = PSK("TestIdentity", "made-up-test-password")
@@ -67,14 +67,14 @@
     alldone(tasks, secs) = timedwait(() -> all(istaskdone, tasks), secs; pollint = 0.01) === :ok
 
     "Error that reports a program change (the connection closes itself)."
-    isprogramchange(e) = e isa ADSError && e.code == 0x711 && !BeckhoffADS.isdisconnected(e) &&
+    isprogramchange(e) = e isa ADSError && e.code == 0x711 && !ADSClient.isdisconnected(e) &&
                          occursin("PLC program has changed", e.context)
 
     "Result of `f()` or the exception it throws, with log messages discarded."
     quietcatch(f) = with_logger(() -> catcherr(f), NullLogger())
 
     "Connection or timeout error (the errors allowed during disruptions)."
-    isconnerror(e) = e isa ADSError && (BeckhoffADS.isdisconnected(e) || BeckhoffADS.istimeout(e))
+    isconnerror(e) = e isa ADSError && (ADSClient.isdisconnected(e) || ADSClient.istimeout(e))
 
     """
     30 variables of mixed types: `(name, type, initial value)`. The values of `GVL.nDint`,

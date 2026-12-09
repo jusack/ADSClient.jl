@@ -1,4 +1,4 @@
-# Smoke test of BeckhoffADS against a real controller over Secure ADS (TLS with a
+# Smoke test of ADSClient against a real controller over Secure ADS (TLS with a
 # pre-shared key). Not part of the automated test suite.
 #
 #   julia --project=. test/hardware/smoke_secure.jl        (from the repository root)
@@ -13,7 +13,7 @@
 # forced reconnect. Every step is reported as PASS or FAIL; the exit code is 1 if any
 # step failed. The key, password and identity are never printed.
 
-using BeckhoffADS
+using ADSClient
 using Logging
 
 # Symbols of PRG_AdsSmoke (test/hardware/plc)
@@ -112,14 +112,14 @@ function latency_stats(ms::Vector{Float64})
 end
 
 function main()
-    host = required("PLC address", ask("PLC address (IP or name)", "BECKHOFF_ADS_HOST"))
-    netid = required("PLC AMS NetId", ask("PLC AMS NetId", "BECKHOFF_ADS_NETID"))
-    lnid = ask("Local AMS NetId (empty: random)", "BECKHOFF_ADS_LOCAL_NETID")
-    identity = required("PSK identity", ask("PSK identity", "BECKHOFF_ADS_PSK_IDENTITY"; secret = true))
+    host = required("PLC address", ask("PLC address (IP or name)", "ADS_HOST"))
+    netid = required("PLC AMS NetId", ask("PLC AMS NetId", "ADS_NETID"))
+    lnid = ask("Local AMS NetId (empty: random)", "ADS_LOCAL_NETID")
+    identity = required("PSK identity", ask("PSK identity", "ADS_PSK_IDENTITY"; secret = true))
     addsecret!(identity; minlength = 4)
-    pw = ask("PSK password (empty: enter the key as hex instead)", "BECKHOFF_ADS_PSK_PASSWORD";
+    pw = ask("PSK password (empty: enter the key as hex instead)", "ADS_PSK_PASSWORD";
              secret = true)
-    hx = isempty(pw) ? ask("PSK key, 64 hex characters", "BECKHOFF_ADS_PSK_HEX"; secret = true) : ""
+    hx = isempty(pw) ? ask("PSK key, 64 hex characters", "ADS_PSK_HEX"; secret = true) : ""
     isempty(pw) && isempty(hx) && error("a PSK password or key is required (see test/hardware/README.md)")
     isempty(pw) || addsecret!(pw; minlength = 4)
     isempty(hx) || addsecret!(hx)
@@ -129,8 +129,8 @@ function main()
     isempty(lnid) || (kw[:local_netid] = lnid)
     symbols = [COUNTER, STRUCT]
 
-    println("BeckhoffADS Secure ADS smoke test")
-    println("  package     : ", pkgdir(BeckhoffADS), " (version ", pkgversion(BeckhoffADS), ")")
+    println("ADSClient Secure ADS smoke test")
+    println("  package     : ", pkgdir(ADSClient), " (version ", pkgversion(ADSClient), ")")
     println("  Julia       : ", VERSION)
     println("  target      : $netid:$PORT on $host, TCP port 8016 (default with a PSK)")
     println("  local NetId : ", isempty(lnid) ? "random, chosen by the package" : lnid)
@@ -189,7 +189,7 @@ function main()
             sleep(RECONNECT_PAUSE)
             reconnect!(plc)
             s = state(plc)
-            n = BeckhoffADS.reconnects(plc)
+            n = ADSClient.reconnects(plc)
             s, "state after reconnect: ADS state $(s.ads); reconnects = $n"
         end
     finally
@@ -254,7 +254,7 @@ function notification_steps(plc, name)
                 length(values), copy(delays), get(values, 1, nothing), get(values, length(values), nothing)
             end
             n == 0 && error("no sample arrived (the PLC sends the current value right after subscribing)")
-            dropped = BeckhoffADS.dropped_samples(sub)
+            dropped = ADSClient.dropped_samples(sub)
             n, "$n samples, first $(short(first_v)), last $(short(last_v)), dropped $dropped; " *
                "PLC timestamp to arrival: " * latency_stats(d)
         end
@@ -310,7 +310,7 @@ function sum_notification_steps(plc, names)
         catch err
             err
         end
-        e isa BeckhoffADS.ADSBulkError ||
+        e isa ADSClient.ADSBulkError ||
             error("expected an ADSBulkError, got " * (e === nothing ? "no error" : sprint(showerror, e)))
         first.(e.errors) == [unknown] || error("unexpected failed entries: $(first.(e.errors))")
         code = string(e.errors[1].second.code; base = 16, pad = 4)
@@ -326,7 +326,7 @@ function sum_notification_steps(plc, names)
         got = [wait_sample(s, max(10 - (time() - t0), 0.1)) for s in subs]
         bad = [n for (n, v) in zip(names, got) if v === nothing]
         isempty(bad) || error("no sample within 10 s after the reconnect from: $(join(bad, ", "))")
-        all(BeckhoffADS.isregistered, subs) || error("not all subscriptions registered again")
+        all(ADSClient.isregistered, subs) || error("not all subscriptions registered again")
         got, "all $(length(subs)) delivering again after $(round((time() - t0) * 1000; digits = 1)) ms"
     end
     return subs

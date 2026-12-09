@@ -1,10 +1,10 @@
 [deps]
-BeckhoffADS = "df003e1f-794c-4715-9f1e-ffcc625afe36"
+ADSClient = "df003e1f-794c-4715-9f1e-ffcc625afe36"
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
 DocumenterVitepress = "4710194d-e776-4893-9690-8d956a29c365"
 
 [sources]
-BeckhoffADS = {path = ".."}
+ADSClient = {path = ".."}
 
 [compat]
 Documenter = "1"

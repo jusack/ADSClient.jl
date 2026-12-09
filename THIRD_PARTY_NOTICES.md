@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG.
+ADSClient.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
 
 ## Beckhoff ADS library

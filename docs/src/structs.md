@@ -1,7 +1,7 @@
 # Structs, enums and aliases
 
 ```@meta
-CurrentModule = BeckhoffADS
+CurrentModule = ADSClient
 ```
 
 Variables whose type is a STRUCT, function block, alias, ENUM or an array of these are

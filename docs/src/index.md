@@ -3,7 +3,7 @@
 layout: home
 
 hero:
-  name: BeckhoffADS.jl
+  name: ADSClient.jl
   text: ADS for TwinCAT 3 in pure Julia
   tagline: Read, write and subscribe to PLC variables of remote TwinCAT 3 controllers, over plain AMS/TCP or Secure ADS, without binary dependencies.
   actions:
@@ -15,7 +15,7 @@ hero:
       link: /api
     - theme: alt
       text: View on GitHub
-      link: https://github.com/jusack/BeckhoffADS.jl
+      link: https://github.com/jusack/ADSClient.jl
 
 features:
   - title: Access by symbol name
@@ -29,12 +29,12 @@ features:
 ---
 ```
 
-BeckhoffADS.jl is a native Julia implementation of the ADS protocol (Automation Device
+ADSClient.jl is a native Julia implementation of the ADS protocol (Automation Device
 Specification) for communicating with remote TwinCAT 3 controllers. It runs wherever Julia
 runs and needs no TwinCAT installation on the client.
 
 ```julia
-using BeckhoffADS
+using ADSClient
 
 psk = PSK(ENV["PSK_IDENTITY"], ENV["PSK_PASSWORD"])
 plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
@@ -50,5 +50,5 @@ close(plc)
     symbol and data type tables, and notifications have been tested against TwinCAT 3.1.4026. Everything else has only been tested against the mock server
     of the test suite.
 
-BeckhoffADS.jl is not a product of Beckhoff Automation GmbH & Co. KG. "Beckhoff",
+ADSClient.jl is not a product of Beckhoff Automation GmbH & Co. KG. "Beckhoff",
 "TwinCAT" and "ADS" are trademarks or product names of their respective owners.

@@ -2,7 +2,7 @@
 # reconnect_delay, reconnect_after_timeouts, handles, concurrency, leaks.
 
 @testitem "Reconnect: transparent, new handles, same local address" tags = [:integration, :robustness] setup = [MockSetup] begin
-    using BeckhoffADS: local_address, reconnects, isdisconnected, CMD_WRITE
+    using ADSClient: local_address, reconnects, isdisconnected, CMD_WRITE
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -83,7 +83,7 @@
 end
 
 @testitem "Reconnect: reconnect = false, transport_factory, arguments" tags = [:integration] setup = [MockSetup] begin
-    using BeckhoffADS: reconnects, isdisconnected
+    using ADSClient: reconnects, isdisconnected
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -150,7 +150,7 @@ end
 end
 
 @testitem "Reconnect: reconnect_after_timeouts (black hole)" tags = [:integration, :robustness] setup = [MockSetup] begin
-    using BeckhoffADS: reconnects, istimeout
+    using ADSClient: reconnects, istimeout
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -196,7 +196,7 @@ end
 end
 
 @testitem "Reconnect: many tasks, exactly one connection attempt" tags = [:integration, :robustness] setup = [MockSetup] begin
-    using BeckhoffADS: reconnects, isdisconnected
+    using ADSClient: reconnects, isdisconnected
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -240,7 +240,7 @@ end
 end
 
 @testitem "Reconnect: close during a connection attempt" tags = [:integration, :robustness] setup = [MockSetup] begin
-    using BeckhoffADS: TCPTransport, isdisconnected
+    using ADSClient: TCPTransport, isdisconnected
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -296,7 +296,7 @@ end
 end
 
 @testitem "Reconnect: no leaks with 200× disconnect/reconnect" tags = [:integration, :robustness] setup = [MockSetup] begin
-    using BeckhoffADS: reconnects
+    using ADSClient: reconnects
     MockServer = MockSetup.MockServer
     server = MockServer.start()
     MockServer.add_typed_symbol!(server, "MAIN.x", "DINT", 7)
@@ -310,7 +310,7 @@ end
             # The first cycle after the disconnect fails if it was sent before the
             # transport noticed the disconnect; otherwise it reconnects first.
             r = MockSetup.catcherr(() -> read(g))
-            @test r == Any[7] || (r isa ADSError && BeckhoffADS.isdisconnected(r)) || break
+            @test r == Any[7] || (r isa ADSError && ADSClient.isdisconnected(r)) || break
             @test read(g) == Any[7] || break
         end
         @test reconnects(plc) == 200

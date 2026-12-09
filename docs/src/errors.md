@@ -1,8 +1,8 @@
 # Errors
 
 ```@meta
-CurrentModule = BeckhoffADS
-DocTestSetup = :(using BeckhoffADS)
+CurrentModule = ADSClient
+DocTestSetup = :(using ADSClient)
 ```
 
 Errors reported by the device or the connection are thrown as [`ADSError`](@ref) with the
@@ -12,7 +12,7 @@ a description and, for common codes, a hint:
 ```jldoctest
 julia> e = ADSError(0x710, "read MAIN.x");
 
-julia> BeckhoffADS.error_name(e.code)
+julia> ADSClient.error_name(e.code)
 "ADSERR_DEVICE_SYMBOLNOTFOUND"
 ```
 

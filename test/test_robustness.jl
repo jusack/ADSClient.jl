@@ -28,7 +28,7 @@
         end
         @test isconnected(plc)
         @test plc.transport.dropped == 0
-        @test BeckhoffADS.reconnects(plc) == 0
+        @test ADSClient.reconnects(plc) == 0
     finally
         close(plc)
         close(server)
@@ -36,7 +36,7 @@
 end
 
 @testitem "Robustness: disconnect in the middle of the header and of the payload" tags = [:robustness] setup = [MockSetup] begin
-    using BeckhoffADS: isdisconnected, reconnects
+    using ADSClient: isdisconnected, reconnects
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -65,7 +65,7 @@ end
 end
 
 @testitem "Robustness: wrong lengths and reserved bytes" tags = [:robustness] setup = [MockSetup] begin
-    using BeckhoffADS: isdisconnected, istimeout, reconnects
+    using ADSClient: isdisconnected, istimeout, reconnects
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -101,7 +101,7 @@ end
 end
 
 @testitem "Robustness: wrong invoke id, duplicate, foreign and late responses" tags = [:robustness] setup = [MockSetup] begin
-    using BeckhoffADS: istimeout, reconnects
+    using ADSClient: istimeout, reconnects
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -167,7 +167,7 @@ end
 end
 
 @testitem "Robustness: close during running requests, twice, requests afterwards" tags = [:robustness] setup = [MockSetup] begin
-    using BeckhoffADS: isdisconnected
+    using ADSClient: isdisconnected
     MockServer = MockSetup.MockServer
     catcherr = MockSetup.catcherr
     server = MockServer.start()
@@ -285,7 +285,7 @@ end
         @test isempty(unexpected)
         isempty(unexpected) || @error "unexpected results" unexpected[1:min(end, 5)]
         @test sum(f[] for f in failures) > 0       # the disruptions really took effect
-        @test BeckhoffADS.reconnects(plc) >= 5
+        @test ADSClient.reconnects(plc) >= 5
         close(plc)
         @test MockSetup.waitfor(() -> MockServer.client_count(server) == 0)
     finally
@@ -295,7 +295,7 @@ end
 end
 
 @testitem "Robustness: SymbolGroup with 30 variables survives disruptions" tags = [:robustness] setup = [MockSetup] begin
-    using BeckhoffADS: reconnects
+    using ADSClient: reconnects
     median(x) = (s = sort(x); n = length(s); isodd(n) ? s[(n+1)÷2] : (s[n÷2] + s[n÷2+1]) / 2)
     MockServer = MockSetup.MockServer
     server = MockServer.start()
@@ -371,7 +371,7 @@ end
     # Many requests time out while responses and notifications keep arriving, and the
     # connection is replaced repeatedly. Requests and timers must never interrupt the task
     # that waits for socket data; doing so can hang the whole process.
-    using BeckhoffADS: request, local_address, set_notification_sink!, encode_frame,
+    using ADSClient: request, local_address, set_notification_sink!, encode_frame,
                        encode_notification_stream, AMS_REQUEST, reconnects
     MockServer = MockSetup.MockServer
     for psk in (nothing, MockSetup.TEST_PSK)
