@@ -1,0 +1,14 @@
+version: 2
+updates:
+  # [compat] entries of the package and of the documentation environment
+  - package-ecosystem: "julia"
+    directories:
+      - "/"
+      - "/docs"
+    schedule:
+      interval: "weekly"
+  # Versions of the actions used in .github/workflows
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
