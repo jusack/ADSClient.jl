@@ -18,7 +18,7 @@ export ADSSTATE_INVALID, ADSSTATE_IDLE, ADSSTATE_RESET, ADSSTATE_INIT, ADSSTATE_
        ADSSTATE_SUSPEND, ADSSTATE_RESUME, ADSSTATE_CONFIG, ADSSTATE_RECONFIG,
        ADSSTATE_STOPPING, ADSSTATE_INCOMPATIBLE, ADSSTATE_EXCEPTION
 export ADSConnection, state, deviceinfo, setstate!, reconnect!, isconnected, PSK
-export ADSSymbol, symbol, symbolinfo, SymbolGroup, datatypeinfo
+export ADSSymbol, symbol, symbolinfo, SymbolGroup, datatypeinfo, symbols, datatypes
 export subscribe, Subscription
 
 @static if VERSION >= v"1.11"
@@ -50,6 +50,7 @@ include("connection.jl")
 include("io.jl")
 include("symbols.jl")
 include("datatypes.jl")
+include("upload.jl")
 include("bulk.jl")
 include("notifications.jl")
 

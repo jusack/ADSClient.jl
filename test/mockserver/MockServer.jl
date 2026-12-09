@@ -26,6 +26,7 @@ using BeckhoffADS: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tc
                    ADSIGRP_M_RW, ADSIGRP_M_SIZE, ADSIGRP_SYM_HNDBYNAME, ADSIGRP_SYM_VALBYHND,
                    ADSIGRP_SYM_RELEASEHND, ADSIGRP_SYM_INFOBYNAMEEX, ADSIGRP_SYM_VERSION,
                    ADSIGRP_SUMUP_READ, ADSIGRP_SUMUP_WRITE, ADSIGRP_SUMUP_READWRITE,
+                   ADSIGRP_SYM_UPLOADINFO2, ADSIGRP_SYM_UPLOAD, ADSIGRP_SYM_DT_UPLOAD,
                    SymbolInfo, encode_symbol_entry, AMS_HEADER_SIZE,
                    TlsConnectInfo, encode_tls_connect_info, TLS_CONNECT_INFO_SIZE,
                    TLSFLAG_RESPONSE, TLSFLAG_AMS_ALLOWED, decode_ams_length,
@@ -820,10 +821,36 @@ function handle_read(s::Server, group::UInt32, offset::UInt32, len::UInt32)
             s.symversion_error == 0 || return s.symversion_error, UInt8[]
             len >= 1 || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
             return UInt32(0), UInt8[s.symversion]
+        elseif group == ADSIGRP_SYM_UPLOADINFO2
+            len == 24 || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+            syms, dts = _symbol_table(s), _datatype_table(s)     # datatypes.jl
+            return UInt32(0), vcat(_u32le(length(s.symbols)), _u32le(length(syms)),
+                                   _u32le(length(_dtable(s))), _u32le(length(dts)),
+                                   _u32le(2000), _u32le(length(s.handles)))
+        elseif group == ADSIGRP_SYM_UPLOAD
+            t = _symbol_table(s)
+            len == length(t) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+            return UInt32(0), t
+        elseif group == ADSIGRP_SYM_DT_UPLOAD
+            t = _datatype_table(s)
+            len == length(t) || return UInt32(ADSERR_DEVICE_INVALIDSIZE), UInt8[]
+            return UInt32(0), t
         else
             return UInt32(ADSERR_DEVICE_INVALIDGRP), UInt8[]
         end
     end
+end
+
+# All symbol entries one after the other, sorted by name (ADSIGRP_SYM_UPLOAD).
+function _symbol_table(s::Server)
+    io = IOBuffer()
+    for name in sort!(collect(keys(s.symbols)))
+        sym = s.symbols[name]
+        write(io, encode_symbol_entry(SymbolInfo(sym.name, sym.typename, length(sym.data),
+                                                 SYMBOL_AREA, sym.offset, sym.datatype,
+                                                 sym.flags, sym.comment); extra = s.info_extra))
+    end
+    return take!(io)
 end
 
 """
