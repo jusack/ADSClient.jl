@@ -12,7 +12,7 @@ makedocs(;
         repo = "github.com/jusack/BeckhoffADS.jl",
         devbranch = "main",
         devurl = "dev",
-        deploy_url = "jusack.github.io/BeckhoffADS.jl",
+        deploy_url = "https://jusack.github.io/BeckhoffADS.jl",
     ),
     pages = [
         "Home" => "index.md",
