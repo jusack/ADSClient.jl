@@ -5,11 +5,11 @@
 #
 # The PLC needs the objects in test/hardware/plc (program PRG_AdsSmoke). The script asks
 # for the connection; Enter keeps the value of the environment variable (see README.md).
-# Steps: connect, deviceinfo, state, reads of
-# a counter and a struct and a sum read of both, the struct's type information and an
-# unchanged write-back, the data consistency between ADS accesses and PLC cycles, a timed
-# loop with latency statistics, device notifications (including delivery after a
-# reconnect) and a forced reconnect. Every step is reported as PASS or FAIL; the exit
+# Steps: connect, deviceinfo, state, reads of a counter and a struct and a sum read of
+# both, the struct's type information and an unchanged write-back, the symbol and data
+# type tables, the data consistency between ADS accesses and PLC cycles, a timed loop
+# with latency statistics, device notifications (including delivery after a reconnect)
+# and a forced reconnect. Every step is reported as PASS or FAIL; the exit
 # code is 1 if any step failed. The key, password and identity are never printed.
 
 using BeckhoffADS
@@ -154,6 +154,7 @@ function main()
             v, short(v)
         end
         struct_steps(plc, STRUCT)
+        table_steps(plc)
         consistency_steps(plc, PRG, CONSISTENCY_CYCLES)
         step("loop: $LOOP_CYCLES cycles at $LOOP_HZ Hz") do
             lat = Float64[]
@@ -291,6 +292,31 @@ function consistency_steps(plc, prefix, n)
         isempty(problems) || error(join(problems, "; "))
         (torn, split, order), "no torn block write, order of sum writes kept; " *
                               "$split cycles saw a sum write spanning two cycles"
+    end
+    return
+end
+
+# Table steps: the symbol and data type tables must contain the counter, the struct and
+# its type, with the same information as the queries by name.
+function table_steps(plc)
+    step("symbol table") do
+        t = symbols(plc)
+        for name in (COUNTER, STRUCT)
+            i = findfirst(s -> lowercase(s.name) == lowercase(name), t)
+            i === nothing && error("$name missing")
+            a, b = t[i], symbolinfo(plc, name)
+            (a.typename, a.size, a.group, a.offset) == (b.typename, b.size, b.group, b.offset) ||
+                error("$name differs: table $a, by name $b")
+        end
+        t, "$(length(t)) symbols, $COUNTER and $STRUCT as by name"
+    end
+    step("data type table") do
+        t = datatypes(plc)
+        tn = symbolinfo(plc, STRUCT).typename
+        i = findfirst(d -> lowercase(d.name) == lowercase(tn), t)
+        i === nothing && error("$tn missing")
+        t[i] == datatypeinfo(plc, tn) || error("$tn differs from datatypeinfo")
+        t, "$(length(t)) data types, $tn as by name"
     end
     return
 end

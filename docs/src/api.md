@@ -74,6 +74,8 @@ Base.getindex(::ADSConnection, ::AbstractString)
 symbolinfo
 SymbolInfo
 datatypeinfo
+symbols
+datatypes
 DataTypeInfo
 ```
 
