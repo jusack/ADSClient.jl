@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
 First release: a native Julia implementation of the ADS protocol for TwinCAT 3, without
 binary dependencies. It connects over plain AMS/TCP or Secure ADS with a pre-shared key,

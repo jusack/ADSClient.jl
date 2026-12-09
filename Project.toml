@@ -1,7 +1,7 @@
 name = "BeckhoffADS"
 uuid = "df003e1f-794c-4715-9f1e-ffcc625afe36"
-version = "0.1.0-DEV"
-authors = ["Justin"]
+version = "0.1.0"
+authors = ["Justin Ackers <dev@justinackers.de>"]
 
 [deps]
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
