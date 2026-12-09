@@ -122,6 +122,9 @@ end
 
 close(temps)
 close(sub)       # close(plc) closes all subscriptions of the connection
+
+# Several variables in one request (sum command)
+subs = subscribe(plc, ["GVL.nState", "GVL.nError"]; cycle_time = Millisecond(100))
 ```
 
 Values are decoded like `read(plc, name)`; `subscribe(plc, group, offset, n)` delivers raw
@@ -145,7 +148,9 @@ silent end of all notifications on a download have been tested against TwinCAT 3
 over Secure ADS, and `watch_program` ended the subscriptions within a second after a download.
 An online change that adds a variable leaves connection, handles and subscriptions intact.
 After an online change that deleted a subscribed variable, `watch_program` ended its
-subscription with 0x710 without delivering a stale value.
+subscription with 0x710 without delivering a stale value. The sum commands for adding and
+deleting notifications (several variables, registering again, `close(plc)`) have been
+tested as well.
 
 ## Secure ADS (pre-shared key)
 
@@ -185,8 +190,9 @@ TwinCAT is reported to reject PSK connections that arrive in quick succession, s
 Implemented: protocol, TCP transport, Secure ADS with a pre-shared key, connection with
 automatic reconnect, primitive types, STRING/WSTRING, time types, arrays, structs, function
 blocks, enums, aliases and BIT members from the controller's data type information, access
-by symbol name, sum commands, `SymbolGroup`, device notifications (`subscribe`), the
-symbol and data type tables (`symbols`, `datatypes`).
+by symbol name, sum commands, `SymbolGroup`, device notifications (`subscribe`, also for
+several variables in one request), the symbol and data type tables (`symbols`,
+`datatypes`).
 
 Still open:
 
@@ -198,7 +204,6 @@ Still open:
 - UDP routes.
 - Pointers and references as struct members; enum values by name; the 64-bit time types
   (LDATE, LDT, LTOD).
-- Registering many notifications in one request (sum command 0xF085).
 
 ## Tests
 

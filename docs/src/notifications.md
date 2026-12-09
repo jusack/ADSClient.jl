@@ -26,6 +26,21 @@ close(temps)
 close(sub)       # close(plc) closes all subscriptions of the connection
 ```
 
+## Several variables
+
+A vector of names, or of `name => callback` pairs (`nothing` for no callback), registers
+all notifications with one sum command (`ADSIGRP_SUMUP_ADDDEVNOTE`, at most 500 per
+command) and returns a vector of subscriptions; the keywords apply to every entry:
+
+```julia
+subs = subscribe(plc, ["GVL.nState", "GVL.nError", "GVL.rTemp"]; cycle_time = 0.1)
+subs = subscribe(plc, ["GVL.nState" => on_state, "GVL.rTemp" => nothing])
+```
+
+If one entry fails, all are closed and an [`ADSBulkError`](@ref) names the failed ones.
+Registering several subscriptions again after a reconnect and deleting them in
+`close(plc)` use sum commands as well.
+
 ## Modes and timing
 
 - `mode = :onchange` (default): the controller checks the value every `cycle_time` and
@@ -78,5 +93,6 @@ On-change and cyclic delivery, registration again after a reconnect, and the sil
 of all notifications on a download have been tested against TwinCAT 3.1.4026 over Secure
 ADS, as has `watch_program` (a download ends the subscriptions within a second; an online
 change that adds a variable leaves them intact; after an online change that deleted a
-subscribed variable, its subscription ended with 0x710). Registering many
-notifications in one request (sum command 0xF085) is not implemented.
+subscribed variable, its subscription ended with 0x710). So have the sum commands for
+adding and deleting notifications: ten variables registered together, registered again
+together after a reconnect, and deleted together in `close(plc)`.

@@ -45,13 +45,15 @@ mutable struct _NoteState
     packets::Int
     adds::Int
     deletes::Int
+    sumadds::Int
+    sumdeletes::Int
 end
 
 const _NOTE_LOCK = ReentrantLock()      # protects _NOTE_STATES and every _NoteState
 const _NOTE_STATES = IdDict{Server,_NoteState}()
 
 _note_state(s::Server) =
-    get!(() -> _NoteState(Dict{UInt32,_NoteSub}(), UInt32(0x100), nothing, false, 0, 0, 0, 0),
+    get!(() -> _NoteState(Dict{UInt32,_NoteSub}(), UInt32(0x100), nothing, false, 0, 0, 0, 0, 0, 0),
          _NOTE_STATES, s)
 
 _filetime_now() = round(UInt64, (time() + 11644473600.0) * 1e7)
@@ -66,12 +68,15 @@ notification_count(s::Server) = @lock _NOTE_LOCK length(_note_state(s).subs)
 """
     notification_stats(server) -> NamedTuple
 
-Counters: `adds` and `deletes` (successful requests), `samples` and `packets` sent.
+Counters: `adds` and `deletes` (successful registrations and deletions, single or within
+a sum command), `sumadds` and `sumdeletes` (sum commands 0xF085 and 0xF086), `samples` and
+`packets` sent.
 """
 function notification_stats(s::Server)
     lock(_NOTE_LOCK) do
         st = _note_state(s)
-        (; adds = st.adds, deletes = st.deletes, samples = st.samples, packets = st.packets)
+        (; adds = st.adds, deletes = st.deletes, sumadds = st.sumadds, sumdeletes = st.sumdeletes,
+         samples = st.samples, packets = st.packets)
     end
 end
 
@@ -86,18 +91,43 @@ function pause_notifications!(s::Server, paused::Bool = true)
     return s
 end
 
-# Handles commands 6 and 7 addressed to this server; `nothing` for everything else.
+# Handles commands 6 and 7 and the sum commands 0xF085/0xF086 (ReadWrite) addressed to this
+# server; `nothing` for everything else.
 function _note_request(s::Server, conn, wlock::ReentrantLock, h::AmsHeader, payload::Vector{UInt8})
-    h.command in (CMD_ADD_NOTIFICATION, CMD_DELETE_NOTIFICATION) || return nothing
     (h.target.netid == s.netid && h.target.port == s.port) || return nothing
-    out = try
-        h.command == CMD_ADD_NOTIFICATION ? _note_add(s, conn, wlock, h, payload) :
-                                            _note_delete(s, conn, payload)
-    catch e
-        e isa ProtocolError || rethrow()
-        encode_write_response(ADSERR_DEVICE_INVALIDSIZE)
+    out = if h.command in (CMD_ADD_NOTIFICATION, CMD_DELETE_NOTIFICATION)
+        try
+            h.command == CMD_ADD_NOTIFICATION ? _note_add(s, conn, wlock, h, payload) :
+                                                _note_delete(s, conn, payload)
+        catch e
+            e isa ProtocolError || rethrow()
+            encode_write_response(ADSERR_DEVICE_INVALIDSIZE)
+        end
+    elseif h.command == CMD_READ_WRITE
+        g, o, n, data = decode_readwrite_request(payload)
+        g in (ADSIGRP_SUMUP_ADDDEVNOTE, ADSIGRP_SUMUP_DELDEVNOTE) || return nothing
+        _note_sum(s, conn, wlock, h, g, Int(o), Int(n), data)
+    else
+        return nothing
     end
     return encode_frame(h.source, h.target, h.command, AMS_RESPONSE, h.invokeid, out)
+end
+
+# Sum add (W: N x 40-byte AddDeviceNotification request, R: N x (result, handle)) and sum
+# delete (W: N x handle, R: N x result); N is the IndexOffset.
+function _note_sum(s::Server, conn, wlock::ReentrantLock, h::AmsHeader, g::UInt32, n::Int,
+                   readlen::Int, data::Vector{UInt8})
+    add = g == ADSIGRP_SUMUP_ADDDEVNOTE
+    reqsz, respsz = add ? (40, 8) : (4, 4)
+    (n >= 1 && length(data) == reqsz * n && readlen >= respsz * n) ||
+        return encode_readwrite_response(ADSERR_DEVICE_INVALIDSIZE, UInt8[])
+    io = IOBuffer()
+    for k in 0:n-1
+        req = data[reqsz*k+1:reqsz*(k+1)]
+        write(io, add ? _note_add(s, conn, wlock, h, req) : _note_delete(s, conn, req))
+    end
+    @lock _NOTE_LOCK (st = _note_state(s); add ? (st.sumadds += 1) : (st.sumdeletes += 1))
+    return encode_readwrite_response(0, take!(io))
 end
 
 function _note_add(s::Server, conn, wlock::ReentrantLock, h::AmsHeader, payload::Vector{UInt8})

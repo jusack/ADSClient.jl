@@ -9,7 +9,9 @@ Steps: connect, device info, state, reads of a counter and a struct and a sum re
 both, the struct's symbol and data type information and an unchanged write-back, the
 symbol and data type tables, the data consistency between ADS accesses and PLC cycles,
 a timed loop with latency statistics, device notifications (including delivery after a
-reconnect), and a forced reconnect.
+reconnect), notifications on ten variables of `PRG_AdsSmoke` registered with sum commands
+(first samples, an unknown name failing the whole request, registering again after a
+reconnect, deleting in `close`), and a forced reconnect.
 
 ## PLC program
 

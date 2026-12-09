@@ -27,6 +27,7 @@ using BeckhoffADS: AmsHeader, DeviceInfo, ProtocolError, encode_frame, decode_tc
                    ADSIGRP_SYM_RELEASEHND, ADSIGRP_SYM_INFOBYNAMEEX, ADSIGRP_SYM_VERSION,
                    ADSIGRP_SUMUP_READ, ADSIGRP_SUMUP_WRITE, ADSIGRP_SUMUP_READWRITE,
                    ADSIGRP_SYM_UPLOADINFO2, ADSIGRP_SYM_UPLOAD, ADSIGRP_SYM_DT_UPLOAD,
+                   ADSIGRP_SUMUP_ADDDEVNOTE, ADSIGRP_SUMUP_DELDEVNOTE,
                    SymbolInfo, encode_symbol_entry, AMS_HEADER_SIZE,
                    TlsConnectInfo, encode_tls_connect_info, TLS_CONNECT_INFO_SIZE,
                    TLSFLAG_RESPONSE, TLSFLAG_AMS_ALLOWED, decode_ams_length,
