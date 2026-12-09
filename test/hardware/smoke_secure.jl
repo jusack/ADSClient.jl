@@ -8,11 +8,13 @@
 # Steps: connect, deviceinfo, state, reads of a counter and a struct and a sum read of
 # both, the struct's type information and an unchanged write-back, the symbol and data
 # type tables, the data consistency between ADS accesses and PLC cycles, a timed loop
-# with latency statistics, device notifications (including delivery after a reconnect)
-# and a forced reconnect. Every step is reported as PASS or FAIL; the exit
-# code is 1 if any step failed. The key, password and identity are never printed.
+# with latency statistics, device notifications (including delivery after a reconnect),
+# notifications on several variables registered and deleted with sum commands, and a
+# forced reconnect. Every step is reported as PASS or FAIL; the exit code is 1 if any
+# step failed. The key, password and identity are never printed.
 
 using BeckhoffADS
+using Logging
 
 # Symbols of PRG_AdsSmoke (test/hardware/plc)
 const PRG = "PRG_AdsSmoke"
@@ -27,6 +29,10 @@ const RECONNECT_PAUSE = 5            # s before each forced reconnect: TwinCAT m
 const NOTIFY_SECONDS = 5             # how long to collect notification samples
 const NOTIFY_CYCLE = 0.1             # s, cycle time of the notification
 const CONSISTENCY_CYCLES = 1000      # reads and writes per consistency step
+# Variables of the sum notification steps (changing and constant ones)
+const SUM_NOTIFY = [COUNTER, STRUCT, "$PRG.nCycle", "$PRG.aCycle", "$PRG.aWrite",
+                    "$PRG.nWriteA", "$PRG.nWriteB", "$PRG.nTornWrite", "$PRG.nSplitSum",
+                    "$PRG.nOrderSum"]
 
 const SECRETS = String[]
 
@@ -136,6 +142,7 @@ function main()
         c, "connected"
     end
     plc === nothing && return summary()
+    subs = nothing
     try
         step("deviceinfo") do
             d = deviceinfo(plc)
@@ -177,6 +184,7 @@ function main()
             lat, latency_stats(lat)
         end
         notification_steps(plc, COUNTER)
+        subs = sum_notification_steps(plc, SUM_NOTIFY)
         step("forced reconnect") do
             sleep(RECONNECT_PAUSE)
             reconnect!(plc)
@@ -186,11 +194,35 @@ function main()
         end
     finally
         step("close") do
-            close(plc)
-            nothing, "closed"
+            # With subscriptions open, close(plc) deletes them in one sum command and logs
+            # a warning if that fails.
+            warns = collect_warnings(() -> close(plc))
+            isempty(warns) || error("warnings on close: " * join(warns, "; "))
+            subs === nothing && return nothing, "closed"
+            any(isopen, subs) && error("subscriptions still open after close")
+            nothing, "closed; $(length(subs)) notifications deleted without warnings"
         end
     end
     return summary()
+end
+
+# Collects the messages of warnings and errors logged by `f()` in this task.
+struct WarnCollector <: Logging.AbstractLogger
+    msgs::Vector{String}
+end
+Logging.min_enabled_level(::WarnCollector) = Logging.Warn
+Logging.shouldlog(::WarnCollector, _...) = true
+Logging.catch_exceptions(::WarnCollector) = false
+function Logging.handle_message(l::WarnCollector, level, msg, _...; exception = nothing, kw...)
+    e = exception isa Tuple ? exception[1] : exception
+    push!(l.msgs, e === nothing ? string(msg) : string(msg, ": ", sprint(showerror, e)))
+    return nothing
+end
+
+function collect_warnings(f)
+    l = WarnCollector(String[])
+    with_logger(f, l)
+    return l.msgs
 end
 
 # Arrival time as FILETIME (100 ns steps since 1601-01-01 UTC), like the PLC's timestamps.
@@ -245,6 +277,59 @@ function notification_steps(plc, name)
         end
     end
     return
+end
+
+# Next sample of a subscription within `secs`, or `nothing`.
+function wait_sample(sub, secs)
+    timedwait(() -> isready(sub), secs; pollint = 0.01) === :ok || return nothing
+    return take!(sub)
+end
+
+# Sum notification steps: subscribes to `names` with sum commands (symbol information and
+# AddDeviceNotification), checks that every subscription delivers its first sample, that an
+# unknown name fails the whole request with only that name in the ADSBulkError, and that
+# every subscription delivers again after a reconnect (registered again in one sum
+# command). Returns the subscriptions, which `close(plc)` deletes in one sum command.
+function sum_notification_steps(plc, names)
+    subs = step("sum subscribe ($(length(names)) symbols)") do
+        s = subscribe(plc, names; cycle_time = NOTIFY_CYCLE)
+        s, "registered"
+    end
+    subs === nothing && return nothing
+    step("sum notifications: first samples") do
+        got = [wait_sample(s, 5) for s in subs]
+        bad = [n for (n, v) in zip(names, got) if v === nothing]
+        isempty(bad) || error("no sample within 5 s from: $(join(bad, ", "))")
+        got, "all $(length(subs)) delivered; $(names[1]) = $(short(got[1][1]))"
+    end
+    step("sum subscribe, one unknown name") do
+        unknown = "$PRG.nDoesNotExist"
+        e = try
+            subscribe(plc, [names[1], unknown, names[2]])
+            nothing
+        catch err
+            err
+        end
+        e isa BeckhoffADS.ADSBulkError ||
+            error("expected an ADSBulkError, got " * (e === nothing ? "no error" : sprint(showerror, e)))
+        first.(e.errors) == [unknown] || error("unexpected failed entries: $(first.(e.errors))")
+        code = string(e.errors[1].second.code; base = 16, pad = 4)
+        e, "ADSBulkError for $unknown only (0x$code)"
+    end
+    step("sum notifications after reconnect") do
+        sleep(RECONNECT_PAUSE)
+        foreach(s -> while isready(s); take!(s); end, subs)
+        reconnect!(plc)
+        t0 = time()
+        # Every notification sends the current value when it is registered again, also
+        # those on variables that do not change.
+        got = [wait_sample(s, max(10 - (time() - t0), 0.1)) for s in subs]
+        bad = [n for (n, v) in zip(names, got) if v === nothing]
+        isempty(bad) || error("no sample within 10 s after the reconnect from: $(join(bad, ", "))")
+        all(BeckhoffADS.isregistered, subs) || error("not all subscriptions registered again")
+        got, "all $(length(subs)) delivering again after $(round((time() - t0) * 1000; digits = 1)) ms"
+    end
+    return subs
 end
 
 # Consistency steps: whether one ADS read or write of a block, and the entries of one sum

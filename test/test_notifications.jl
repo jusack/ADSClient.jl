@@ -659,3 +659,71 @@ end
         close(server)
     end
 end
+
+@testitem "Notifications: sum commands" tags = [:integration] setup = [MockSetup, NoteSetup] begin
+    using BeckhoffADS: isregistered, subscription_error, Subscription, ADSBulkError
+    using Dates
+    using Logging
+    MockServer = MockSetup.MockServer
+    next = NoteSetup.next
+    server = MockServer.start()
+    n = 520                                       # more than one sum command (500)
+    for i in 1:n
+        MockServer.add_typed_symbol!(server, "GVL.v$i", "DINT", i)
+    end
+    MockServer.add_typed_symbol!(server, "GVL.s", "STRING(10)", "abc")
+    stats() = MockServer.notification_stats(server)
+    try
+        with_logger(NullLogger()) do
+            plc = MockSetup.connect(server; reconnect_delay = 0.1, connect_timeout = 1)
+            @test subscribe(plc, String[]) == Subscription{Any,DateTime}[]
+
+            # By name: two sum commands for 520 notifications, values decoded as by `read`
+            names = ["GVL.v$i" for i in 1:n]
+            subs = subscribe(plc, names; cycle_time = 0.05, timestamp = UInt64)
+            @test subs isa Vector{Subscription{Any,UInt64}}
+            @test stats().sumadds == 2 && stats().adds == n
+            @test all(i -> next(subs[i])[1] === Int32(i), 1:n)
+            MockServer.set_value!(server, "GVL.v7", 70)
+            @test NoteSetup.until_value(subs[7], 70) !== :timeout
+
+            # Reconnect: registered again with sum commands
+            MockServer.disconnect_clients!(server)
+            @test MockSetup.waitfor(() -> all(isregistered, subs), 10)
+            @test stats().sumadds == 4 && stats().adds == 2n
+            @test NoteSetup.until_value(subs[7], 70) !== :timeout
+
+            # close(plc): one sum command per 500 handles
+            close(plc)
+            @test stats().sumdeletes == 2
+            @test MockSetup.waitfor(() -> MockServer.notification_count(server) == 0)
+            @test all(s -> !isopen(s), subs)
+
+            # name => callback
+            plc = MockSetup.connect(server)
+            ch, f = NoteSetup.collector()
+            a, b = subscribe(plc, ["GVL.s" => f, "GVL.v2" => nothing])
+            @test next(ch)[1] == "abc" && next(b)[1] === Int32(2)
+            @test a.callback === f && b.callback === nothing
+            @test_throws "delivers its samples to its callback" take!(a)
+
+            # One unknown name: ADSBulkError with that name, nothing stays registered
+            before = MockServer.notification_count(server)
+            e = MockSetup.catcherr(() -> subscribe(plc, ["GVL.v1", "GVL.nope", "GVL.v3"]))
+            @test e isa ADSBulkError && e.op == "subscribe"
+            @test only(e.errors).first == "GVL.nope" && only(e.errors).second.code == 0x710
+            @test MockServer.notification_count(server) == before
+            @test isopen(plc) && isopen(a) && isopen(b)
+            @test_throws "timestamp must be DateTime or UInt64" subscribe(plc, ["GVL.v1"];
+                                                                          timestamp = Int)
+
+            # close(sub) of one entry: a single DeleteDeviceNotification
+            close(b)
+            @test MockServer.notification_count(server) == before - 1
+            @test stats().sumdeletes == 2
+            close(plc)
+        end
+    finally
+        close(server)
+    end
+end

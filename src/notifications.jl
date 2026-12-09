@@ -102,7 +102,7 @@ mutable struct Subscription{T,TS}
     const desc::String                      # symbol name or "0xGGGG:0xOOOO"
     const bysymbol::Bool
     const watch::Bool                       # `watch_program` keyword of `subscribe`
-    const resolve::Any                      # (plc, gen) -> (group, offset, nbytes, decoder)
+    const resolve::Any                      # (plc, gen, info) -> (group, offset, nbytes, decoder, info)
     const mode::UInt32
     const cycletime::UInt32                 # 100 ns
     const maxdelay::UInt32                  # 100 ns
@@ -151,6 +151,8 @@ end
     subscribe(f, plc, group::Integer, offset::Integer, T::Type; kwargs...) -> Subscription{T}
     subscribe(f, plc, group::Integer, offset::Integer, pt::PLCType; kwargs...)
     subscribe(plc, args...; kwargs...) -> Subscription
+    subscribe(plc, names::AbstractVector{<:AbstractString}; kwargs...) -> Vector{Subscription}
+    subscribe(plc, callbacks::AbstractVector{<:Pair{<:AbstractString}}; kwargs...) -> Vector{Subscription}
 
 Registers a device notification (AddDeviceNotification) and calls `f(value, timestamp)`
 for every sample the device sends. Without `f`, the samples are buffered in the returned
@@ -183,6 +185,20 @@ or decoded as a [`PLCFixed`](@ref) type `T` or a type description `pt`.
 
 The device's timestamp is the time at which it took the sample. The device sends the
 current value right after registering in both modes.
+
+# Several variables
+
+With a vector of symbol names, or of `name => f` pairs (`f` a callback or `nothing`),
+`subscribe` fetches the symbol information in one sum command and registers all
+notifications in one sum command (`ADSIGRP_SUMUP_ADDDEVNOTE`, at most 500 per command;
+more are split). The keywords apply to every entry; the values are decoded as by
+`read(plc, name)`. If an entry fails, all entries are closed and an
+[`ADSBulkError`](@ref) lists the failed names (a type the client cannot decode as
+`ADSError(0x706)`). A vector must be 1-based.
+
+Registering several subscriptions again after a reconnect and deleting their
+notifications in `close(plc)` also use sum commands (`ADSIGRP_SUMUP_DELDEVNOTE` for
+deleting).
 
 # Delivery
 
@@ -243,8 +259,9 @@ initial sample, registration again after a reconnect, noticing a symbol version 
 changed before `subscribe`, and the silent end of all notifications on a download.
 `watch_program` noticed a download within a second; an online change that adds a variable
 leaves the subscriptions intact; after an online change that deleted a subscribed variable,
-its subscription ended with 0x710 without delivering a stale value. Unverified on hardware:
-a moved or retyped variable.
+its subscription ended with 0x710 without delivering a stale value. The sum commands
+registered ten notifications, registered them again after a reconnect and deleted them in
+`close(plc)`. Unverified on hardware: a moved or retyped variable.
 """
 function subscribe end
 
@@ -264,6 +281,12 @@ subscribe(f, plc::ADSConnection, group::Integer, offset::Integer, ::Type{T}; kw.
 
 subscribe(f, plc::ADSConnection, group::Integer, offset::Integer, pt::PLCType; kw...) =
     _subscribe_raw(plc, f, group, offset, pt; kw...)
+
+subscribe(plc::ADSConnection, names::AbstractVector{<:AbstractString}; kw...) =
+    _subscribe_many(plc, Pair{String,Any}[String(n) => nothing for n in names]; kw...)
+
+subscribe(plc::ADSConnection, callbacks::AbstractVector{<:Pair{<:AbstractString}}; kw...) =
+    _subscribe_many(plc, Pair{String,Any}[String(n) => f for (n, f) in callbacks]; kw...)
 
 subscribe(plc::ADSConnection, name::AbstractString; kw...) = subscribe(nothing, plc, name; kw...)
 subscribe(plc::ADSConnection, name::AbstractString, ::Type{T}; kw...) where {T} =
@@ -415,11 +438,10 @@ end
 
 _supports_notifications(t) = applicable(set_notification_sink!, t, nothing)
 
+# `info`: the symbol information fetched for this registration.
 function _symbol_resolver(name::String, T)
-    return function (plc::ADSConnection, gen::Int)
-        info, _ = _fetch_one(plc, name, true, false; conngen = gen)
-        info isa ADSError && throw(info)
-        e = _SymEntry(info::SymbolInfo, _symbol_ptype(plc, info, gen), nothing, gen)
+    return function (plc::ADSConnection, gen::Int, info::SymbolInfo)
+        e = _SymEntry(info, _symbol_ptype(plc, info, gen), nothing, gen)
         pt = T === nothing ? _ptype(e) : _ptype_for(T, e)
         n = plc_sizeof(pt)
         return info.group, info.offset, n, _SampleDecoder(pt, n, plc.string_encoding, name), info
@@ -433,47 +455,90 @@ function _subscribe_raw(plc::ADSConnection, f, group::Integer, offset::Integer, 
     n > 0 || throw(ArgumentError("notification length must be > 0"))
     desc = string("0x", string(g; base = 16, pad = 4), ":0x", string(o; base = 16))
     dec = _SampleDecoder(pt, n, plc.string_encoding, desc)
-    return _subscribe(plc, f, desc, false, (_, _) -> (g, o, n, dec, nothing), juliatype(pt); kw...)
+    return _subscribe(plc, f, desc, false, (_, _, _) -> (g, o, n, dec, nothing), juliatype(pt); kw...)
 end
 
 function _subscribe(plc::ADSConnection, f, desc::String, bysymbol::Bool, resolve, ::Type{T};
-                    mode::Symbol = :onchange,
-                    cycle_time::Union{Real,Dates.FixedPeriod} = Millisecond(100),
-                    max_delay::Union{Real,Dates.FixedPeriod} = 0,
-                    buffer::Integer = SUBSCRIPTION_BUFFER,
-                    timestamp::Type = DateTime,
-                    watch_program::Bool = false) where {T}
-    timestamp === DateTime || timestamp === UInt64 ||
-        throw(ArgumentError("timestamp must be DateTime or UInt64, got $timestamp"))
+                    kw...) where {T}
+    sub = _new_subscription(plc, f, desc, bysymbol, resolve, T; kw...)
+    r = only(_start!(plc, Any[sub], "subscribe $desc"))
+    r isa Tuple && throw(r[1])
+    return sub
+end
+
+function _subscribe_many(plc::ADSConnection, specs::Vector{Pair{String,Any}};
+                         timestamp::Type = DateTime, kw...)
+    Base.require_one_based_indexing(specs)
+    _check_timestamp(timestamp)
+    subs = Any[_new_subscription(plc, f, name, true, _symbol_resolver(name, nothing), Any;
+                                 timestamp, kw...) for (name, f) in specs]
+    res = _start!(plc, subs, "subscribe ($(length(subs)) symbols)")
+    errs = Pair{String,ADSError}[]
+    for (s, r) in zip(subs, res)
+        r isa Tuple || continue
+        e = r[1]
+        if !(e isa ADSError || _is_decode_error(e))
+            foreach(close, subs)
+            throw(e)
+        end
+        push!(errs, s.desc => (e isa ADSError ? e : _entry_data_error("subscribe $(s.desc)", e)))
+    end
+    if !isempty(errs)
+        foreach(close, subs)
+        throw(ADSBulkError("subscribe", errs))
+    end
+    return Subscription{Any,timestamp}[s for s in subs]
+end
+
+_check_timestamp(timestamp) = timestamp === DateTime || timestamp === UInt64 ||
+    throw(ArgumentError("timestamp must be DateTime or UInt64, got $timestamp"))
+
+function _new_subscription(plc::ADSConnection, f, desc::String, bysymbol::Bool, resolve,
+                           ::Type{T}; mode::Symbol = :onchange,
+                           cycle_time::Union{Real,Dates.FixedPeriod} = Millisecond(100),
+                           max_delay::Union{Real,Dates.FixedPeriod} = 0,
+                           buffer::Integer = SUBSCRIPTION_BUFFER,
+                           timestamp::Type = DateTime,
+                           watch_program::Bool = false) where {T}
+    _check_timestamp(timestamp)
     buffer >= 1 || throw(ArgumentError("buffer must be ≥ 1: $buffer"))
-    ctx = "subscribe $desc"
-    sub = Subscription{T,timestamp}(plc, desc, bysymbol, watch_program, resolve, _transmode(mode),
-                                    _units100ns(cycle_time, "cycle_time"),
-                                    _units100ns(max_delay, "max_delay"), Int(buffer), f)
+    return Subscription{T,timestamp}(plc, desc, bysymbol, watch_program, resolve, _transmode(mode),
+                                     _units100ns(cycle_time, "cycle_time"),
+                                     _units100ns(max_delay, "max_delay"), Int(buffer), f)
+end
+
+# Registers new subscriptions and starts their delivery. Returns the result of
+# `_register_batch!` per subscription; a subscription with an error is closed. An error of
+# a whole request closes all of them and is thrown.
+function _start!(plc::ADSConnection, subs::Vector{Any}, ctx::String)
     gen = _ensure_connected(plc, ctx)
     t = @lock plc.lock plc.transport
     _supports_notifications(t) ||
         throw(ArgumentError("$ctx: transport $(typeof(t)) does not deliver notifications"))
     hub = _hub(plc)
-    lock(hub.reglock) do
+    res = lock(hub.reglock) do
         lock(hub.lock) do
             hub.closed && throw(_closed_conn_error(ctx))
-            push!(hub.subs, sub)
+            append!(hub.subs, subs)
             if hub.supervisor === nothing
                 hub.supervisor = errormonitor(Threads.@spawn _supervise(plc, hub))
             end
         end
         try
-            (bysymbol || watch_program) && _check_symversion!(plc, gen, ctx)
-            _register!(plc, hub, sub, gen)
+            any(s -> s.bysymbol || s.watch, subs) && _check_symversion!(plc, gen, ctx)
+            return _register_batch!(plc, hub, subs, gen)
         catch
-            _mark_closed!(sub, nothing)
-            _unmap!(hub, sub)
+            foreach(close, subs)
             rethrow()
         end
     end
-    f === nothing || (sub.task = errormonitor(Threads.@spawn _deliver(sub)))
-    return sub
+    for (s, r) in zip(subs, res)
+        r isa Tuple && close(s)
+    end
+    for s in subs
+        isopen(s) && s.callback !== nothing && (s.task = errormonitor(Threads.@spawn _deliver(s)))
+    end
+    return res
 end
 
 # ---------------------------------------------------------------------------
@@ -492,40 +557,68 @@ function _switch_gen!(hub::_Notifications, gen::Int)
     return nothing
 end
 
-# Sends AddDeviceNotification on connection `gen`; `install(handle)` runs under hub.lock
-# once the handle is known and returns whether the handle is in use. An unused handle is
-# deleted again. Returns the handle or `nothing`.
-function _add!(install, plc::ADSConnection, hub::_Notifications, gen::Int,
-               payload::Vector{UInt8}, ctx::AbstractString)
+# Registers notifications on connection `gen`: one AddDeviceNotification for a single item,
+# otherwise sum commands (ADSIGRP_SUMUP_ADDDEVNOTE: W = N×AddDeviceNotification request,
+# R = N×(result, handle), IndexOffset = N). `items` are `(payload, ctx, install)`;
+# `install(handle)` runs under hub.lock once the handle is known and returns whether the
+# handle is in use. Unused handles are deleted again. Returns per item `true` (installed),
+# `false` (unused) or the device's `ADSError`; errors of a whole request are thrown.
+function _add_many!(plc::ADSConnection, hub::_Notifications, gen::Int, items::Vector{Any},
+                    ctx::AbstractString)
+    n = length(items)
+    out = Vector{Any}(undef, n)
     @lock hub.lock hub.inflight += 1
     try
-        resp = _request(plc, CMD_ADD_NOTIFICATION, payload, ctx; conngen = gen)
-        result, handle = decode_add_notification_response(resp)
-        check(result, ctx)
-        used = lock(hub.lock) do
-            _switch_gen!(hub, gen)
-            gen == hub.gen && install(handle) || return false
-            # Samples that arrived before the handle was stored, in their original order.
-            i = 1
-            while i <= length(hub.stash)
-                g, h, ft, data = hub.stash[i]
-                if g == gen && h == handle
-                    deleteat!(hub.stash, i)
-                    _route!(hub, gen, h, ft, data)
-                else
-                    i += 1
+        for rg in _chunks(fill(40, n), fill(8, n), SUM_MAX_ENTRIES, SUM_MAX_BYTES)
+            m = length(rg)
+            res = if n == 1
+                payload, c, _ = items[1]
+                [decode_add_notification_response(_request(plc, CMD_ADD_NOTIFICATION, payload,
+                                                           c; conngen = gen))]
+            else
+                c = _sumctx(ctx, rg, n)
+                resp = _readwrite_raw(plc, ADSIGRP_SUMUP_ADDDEVNOTE, m, 8m,
+                                      reduce(vcat, (items[k][1] for k in rg)), c; conngen = gen)
+                length(resp) == 8m || throw(ProtocolError(
+                    "$c: sum add notification response has $(length(resp)) instead of $(8m) bytes"))
+                r = _Reader(resp, "sum add notification response")
+                [(_read(r, UInt32, "result"), _read(r, UInt32, "handle")) for _ in rg]
+            end
+            unused = UInt32[]
+            lock(hub.lock) do
+                _switch_gen!(hub, gen)
+                for (j, k) in enumerate(rg)
+                    result, handle = res[j]
+                    if result != 0
+                        out[k] = ADSError(result, items[k][2])
+                        continue
+                    end
+                    out[k] = gen == hub.gen && items[k][3](handle)
+                    out[k] || push!(unused, handle)
+                end
+                # Samples that arrived before their handle was stored, in their original order.
+                i = 1
+                while i <= length(hub.stash)
+                    g, h, ft, data = hub.stash[i]
+                    if g == gen == hub.gen && haskey(hub.active, h)
+                        deleteat!(hub.stash, i)
+                        _route!(hub, gen, h, ft, data)
+                    else
+                        i += 1
+                    end
                 end
             end
-            true
+            isempty(unused) && continue
+            try
+                for r in _delete_notifications(plc, unused, gen, ctx)
+                    check(r, ctx)
+                end
+            catch e
+                e isa ADSError || rethrow()
+                @warn "BeckhoffADS: deleting an unused notification failed" exception = e
+            end
         end
-        used && return handle
-        try
-            _delete_notification(plc, handle, gen, ctx)
-        catch e
-            e isa ADSError || rethrow()
-            @warn "BeckhoffADS: deleting an unused notification failed" exception = e
-        end
-        return nothing
+        return out
     finally
         lock(hub.lock) do
             hub.inflight -= 1
@@ -537,38 +630,116 @@ function _add!(install, plc::ADSConnection, hub::_Notifications, gen::Int,
     end
 end
 
-# Registers `sub` on connection `gen` unless it already is; `false` if it is closed.
-function _register!(plc::ADSConnection, hub::_Notifications, sub::Subscription, gen::Int)
-    @lock(hub.lock, sub.gen) == gen && return true
-    isopen(sub) || return false
-    group, offset, n, dec, info = sub.resolve(plc, gen)
-    payload = encode_add_notification_request(group, offset, n, sub.mode, sub.maxdelay,
-                                              sub.cycletime)
-    h = _add!(plc, hub, gen, payload, "subscribe $(sub.desc)") do handle
-        ok = lock(sub.lock) do
-            sub.open && (sub.decoder = dec; sub.reginfo = info; true)
-        end
-        ok || return false
-        hub.active[handle] = sub
-        sub.handle = handle
-        sub.gen = gen
-        return true
+# Symbol information for registering `subs` on connection `gen` (one request for one
+# subscription by name, otherwise one sum command): per subscription a `SymbolInfo`, an
+# `ADSError` of this entry, or `nothing` (not by name).
+function _reg_infos(plc::ADSConnection, subs::Vector{Any}, gen::Int)
+    infos = Vector{Any}(nothing, length(subs))
+    idx = Int[i for i in eachindex(subs) if subs[i].bysymbol]
+    if length(idx) == 1
+        infos[only(idx)], _ = _fetch_one(plc, subs[only(idx)].desc, true, false; conngen = gen)
+    elseif length(idx) > 1
+        n = length(idx)
+        got, _ = _fetch_many(plc, String[subs[i].desc for i in idx], fill(true, n),
+                             fill(false, n); conngen = gen)
+        infos[idx] = got
     end
-    return h !== nothing
+    return infos
+end
+
+# Registers the open subscriptions of `subs` that are not registered on connection `gen`.
+# Returns per subscription `true` (registered), `false` (closed) or `(error, backtrace)`
+# for an error of this subscription. Errors of a whole request are thrown.
+function _register_batch!(plc::ADSConnection, hub::_Notifications, subs::Vector{Any}, gen::Int)
+    out = Vector{Any}(undef, length(subs))
+    todo = Int[]
+    for i in eachindex(subs)
+        s = subs[i]
+        out[i] = @lock(hub.lock, s.gen) == gen ? true : isopen(s) ? nothing : false
+        out[i] === nothing && push!(todo, i)
+    end
+    isempty(todo) && return out
+    infos = _reg_infos(plc, subs[todo], gen)
+    items = Any[]
+    idx = Int[]
+    for (k, i) in enumerate(todo)
+        sub = subs[i]
+        r = try
+            infos[k] isa Exception && throw(infos[k])
+            sub.resolve(plc, gen, infos[k])
+        catch e
+            _transient(e) && rethrow()
+            out[i] = (e, catch_backtrace())
+            continue
+        end
+        group, offset, n, dec, info = r
+        payload = encode_add_notification_request(group, offset, n, sub.mode, sub.maxdelay,
+                                                  sub.cycletime)
+        install = function (handle)
+            ok = lock(sub.lock) do
+                sub.open && (sub.decoder = dec; sub.reginfo = info; true)
+            end
+            ok || return false
+            hub.active[handle] = sub
+            sub.handle = handle
+            sub.gen = gen
+            return true
+        end
+        push!(items, (payload, "subscribe $(sub.desc)", install))
+        push!(idx, i)
+    end
+    isempty(items) && return out
+    res = _add_many!(plc, hub, gen, items, "subscribe ($(length(items)) notifications)")
+    for (k, i) in enumerate(idx)
+        out[i] = res[k] isa ADSError ? (res[k], nothing) : res[k]
+    end
+    return out
 end
 
 # DeleteDeviceNotification on connection `gen`. A connection error means that the device
 # has dropped the notification with the connection and is not an error here.
 function _delete_notification(plc::ADSConnection, handle::UInt32, gen::Int,
                               ctx::AbstractString; kw...)
+    check(only(_delete_notifications(plc, [handle], gen, ctx; kw...)), ctx)
+    return nothing
+end
+
+# Deletes notifications on connection `gen`: one DeleteDeviceNotification for a single
+# handle, otherwise sum commands (ADSIGRP_SUMUP_DELDEVNOTE: W = N×handle, R = N×result,
+# IndexOffset = N). Returns the result per handle; after a connection error the handles
+# not yet deleted count as deleted (the device drops notifications with the connection).
+function _delete_notifications(plc::ADSConnection, handles::Vector{UInt32}, gen::Int,
+                               ctx::AbstractString; kw...)
+    n = length(handles)
+    out = zeros(UInt32, n)
     try
-        resp = _request(plc, CMD_DELETE_NOTIFICATION, encode_delete_notification_request(handle),
-                        ctx; conngen = gen, kw...)
-        check(decode_delete_notification_response(resp), ctx)
+        for rg in _chunks(fill(4, n), fill(4, n), SUM_MAX_ENTRIES, SUM_MAX_BYTES)
+            m = length(rg)
+            if n == 1
+                resp = _request(plc, CMD_DELETE_NOTIFICATION,
+                                encode_delete_notification_request(only(handles)), ctx;
+                                conngen = gen, kw...)
+                out[1] = decode_delete_notification_response(resp)
+                continue
+            end
+            c = _sumctx(ctx, rg, n)
+            io = IOBuffer(sizehint = 4m)
+            for k in rg
+                _put!(io, handles[k])
+            end
+            resp = _readwrite_raw(plc, ADSIGRP_SUMUP_DELDEVNOTE, m, 4m, take!(io), c;
+                                  conngen = gen, kw...)
+            length(resp) == 4m || throw(ProtocolError(
+                "$c: sum delete notification response has $(length(resp)) instead of $(4m) bytes"))
+            r = _Reader(resp, "sum delete notification response")
+            for k in rg
+                out[k] = _read(r, UInt32, "result")
+            end
+        end
     catch e
         (e isa ADSError && isdisconnected(e)) || rethrow()
     end
-    return nothing
+    return out
 end
 
 # Marks `sub` closed (with `err` if it failed); `false` if it already was.
@@ -894,13 +1065,19 @@ function _maintain_gen!(plc::ADSConnection, hub::_Notifications, subs::Vector{An
             end
         end
     end
-    for s in subs
-        try
-            _register!(plc, hub, s, gen)
-        catch e
-            _transient(e) && rethrow()
-            _fail!(s, e, catch_backtrace())
+    res = try
+        _register_batch!(plc, hub, subs, gen)
+    catch e
+        _transient(e) && rethrow()
+        # The device rejected a whole request: the subscriptions it covered end.
+        bt = catch_backtrace()
+        for s in subs
+            @lock(hub.lock, s.gen) == gen || _fail!(s, e, bt)
         end
+        return nothing
+    end
+    for (s, r) in zip(subs, res)
+        r isa Tuple && _fail!(s, r...)
     end
     if hub.suspended && !isempty(subs)
         hub.suspended = false
@@ -934,18 +1111,18 @@ function _close_subscriptions!(plc::ADSConnection, t::AbstractTransport, gen::In
         _mark_closed!(s, reason)
     end
     notify(hub.event)
-    isopen(t) || return nothing
-    for h in handles
-        try
-            _delete_notification(plc, h, gen, "close: delete notification"; timeout = secs,
-                                 check_closed = false)
-        catch e
-            e isa ADSError || rethrow()
-            # Not thrown, as for the symbol handles; further attempts would most likely
-            # fail the same way.
-            @warn "BeckhoffADS: deleting $(length(handles)) notifications on close failed" exception = e
-            break
-        end
+    (isopen(t) && !isempty(handles)) || return nothing
+    # Not thrown, as for the symbol handles.
+    try
+        res = _delete_notifications(plc, handles, gen, "close: delete notifications";
+                                    timeout = secs, check_closed = false)
+        bad = filter(!iszero, res)
+        isempty(bad) || @warn "BeckhoffADS: the device rejected deleting $(length(bad)) of " *
+                              "$(length(handles)) notifications on close" exception =
+                              ADSError(first(bad), "close: delete notifications")
+    catch e
+        e isa ADSError || rethrow()
+        @warn "BeckhoffADS: deleting $(length(handles)) notifications on close failed" exception = e
     end
     return nothing
 end
