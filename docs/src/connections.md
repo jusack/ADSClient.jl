@@ -59,6 +59,28 @@ route configured for this computer: its AMS NetId (derived from the local IP add
 controller either does not respond or responds with error 0x7. Plain AMS/TCP has only
 been tested against the mock server of the test suite.
 
+## TwinCAT runtime on this computer
+
+A TwinCAT runtime on the same computer is reached through its local AMS router. The
+router does not need a route, but every client registers an AMS port first; the router
+assigns the address (its own NetId and a free port), and closing the connection releases
+the port. The target is the NetId of the runtime, as XAE shows it for the local system.
+
+The TwinCAT user-mode runtime (tested with 3.1.4026 on Windows) accepts local clients only
+on its Unix domain socket. Pass its path as `socket` instead of `host`; the connection
+then uses [`UnixSocketTransport`](@ref):
+
+```julia
+plc = ADSConnection("10.1.2.3.1.1", 851;
+                    socket = raw"C:\ProgramData\Beckhoff\TwinCAT\3.1\Ams\tcsyssrv.ams.sock")
+```
+
+A router that accepts local clients over TCP is reached with `host = "127.0.0.1"`;
+[`ADSConnection`](@ref) and [`TCPTransport`](@ref) register the port by themselves for a
+loopback host on port 48898 (`register_port = nothing`); pass `register_port = true` or
+`false` to decide otherwise. The user-mode runtime closes such connections, and the
+constructor throws `ADSError(0x748)`.
+
 ## Timeouts
 
 `timeout` (default 5 s) applies to every request, `connect_timeout` (default 5 s) to each

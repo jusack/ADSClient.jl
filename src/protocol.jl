@@ -177,6 +177,52 @@ encode_frame(h::AmsHeader, payload::_Bytes) =
     encode_frame(h.target, h.source, h.command, h.stateflags, h.invokeid, payload;
                  errorcode = h.errorcode)
 
+# Commands of the local AMS router in the first two bytes of the AMS/TCP header, which are 0
+# for AMS packets. A client on the computer of the router registers an AMS port before it
+# sends AMS packets and releases it at the end; the router also sends notes about its state.
+const AMS_TCP_PORT_CLOSE = 0x0001
+const AMS_TCP_PORT_CONNECT = 0x1000
+const AMS_TCP_ROUTER_NOTE = 0x1001
+
+"""
+    encode_port_connect(port = 0) -> Vector{UInt8}
+
+Request to the local AMS router for the AMS port `port` (0: any free port).
+"""
+encode_port_connect(port::Integer = 0) = _router_frame(AMS_TCP_PORT_CONNECT, port)
+
+"""
+    encode_port_close(port) -> Vector{UInt8}
+
+Releases the AMS port `port` at the local AMS router.
+"""
+encode_port_close(port::Integer) = _router_frame(AMS_TCP_PORT_CLOSE, port)
+
+function _router_frame(cmd::UInt16, port::Integer)
+    io = IOBuffer(sizehint = AMS_TCP_HEADER_SIZE + 2)
+    _put!(io, cmd)
+    _put!(io, UInt32(2))
+    _put!(io, _u16(port, "AMS port"))
+    return take!(io)
+end
+
+"""
+    decode_port_connect_response(bytes) -> AmsAddr
+
+The AMS address that the local AMS router assigned: the answer to
+[`encode_port_connect`](@ref), 14 bytes with AMS/TCP header. `ProtocolError` for anything
+else.
+"""
+function decode_port_connect_response(bytes::_Bytes)
+    r = _Reader(bytes, "port registration")
+    cmd = _read(r, UInt16, "command")
+    cmd == AMS_TCP_PORT_CONNECT || throw(ProtocolError(
+        "port registration: answer with command 0x$(string(cmd; base = 16, pad = 4))"))
+    len = _read(r, UInt32, "length")
+    len == 8 || throw(ProtocolError("port registration: answer with length $len instead of 8"))
+    return _read_addr(r, "assigned address")
+end
+
 """
     decode_tcp_header(bytes; max_frame_size = MAX_FRAME_SIZE) -> UInt32
 

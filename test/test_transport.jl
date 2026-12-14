@@ -309,3 +309,148 @@ end
         close(server)
     end
 end
+
+@testitem "Transport: port registration at the local AMS router" tags = [:integration] setup = [MockSetup] begin
+    using ADSClient: TCPTransport, request, local_address, decode_read_state_response,
+                       encode_port_connect, encode_port_close, decode_port_connect_response,
+                       ProtocolError
+    MockServer = MockSetup.MockServer
+
+    @test encode_port_connect() == UInt8[0x00, 0x10, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]
+    @test encode_port_close(851) == UInt8[0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x53, 0x03]
+    answer = UInt8[0x00, 0x10, 0x08, 0x00, 0x00, 0x00, 10, 1, 2, 3, 1, 1, 0x40, 0x9c]
+    @test decode_port_connect_response(answer) == AmsAddr(netid"10.1.2.3.1.1", 40000)
+    @test_throws ProtocolError decode_port_connect_response(vcat(UInt8[0x01, 0x10], answer[3:end]))
+
+    server = MockServer.start(router = true)
+    try
+        t = TCPTransport("127.0.0.1", server.tcp_port; register_port = true)
+        @test local_address(t) == AmsAddr(server.netid, 40000)
+        # A note of the router about its state is skipped
+        MockServer.send_raw!(server, UInt8[0x01, 0x10, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00])
+        p = request(t, MockSetup.target(server), 4, UInt8[]; timeout = 1)
+        @test decode_read_state_response(p) == (0, ADSSTATE_RUN, 0)
+        @test isopen(t)
+        close(t)
+        @test timedwait(() -> server.released_ports == [40000], 2.0) === :ok
+
+        @test_throws "differs from the NetId" TCPTransport("127.0.0.1", server.tcp_port;
+                                                          register_port = true, local_netid = "1.2.3.4.1.1")
+
+        # The connection keeps the NetId of the router across reconnects and registers again
+        plc = ADSConnection(server.netid, server.port; host = "127.0.0.1", tcp_port = server.tcp_port,
+                            register_port = true, timeout = 2, reconnect_delay = 0.1)
+        try
+            @test state(plc).ads == ADSSTATE_RUN
+            MockServer.disconnect_clients!(server)
+            @test timedwait(() -> try
+                state(plc).ads == ADSSTATE_RUN
+            catch
+                false
+            end, 5.0) === :ok
+            # t, the refused local_netid, the connection and its reconnect
+            @test length(server.router_ports) == 4
+        finally
+            close(plc)
+        end
+    finally
+        close(server)
+    end
+
+    # A router that closes the connection instead of assigning a port
+    plain = MockServer.start()
+    try
+        err = try
+            TCPTransport("127.0.0.1", plain.tcp_port; register_port = true)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ADSError && err.code == 0x748
+        @test occursin("Unix domain socket", sprint(showerror, err))
+    finally
+        close(plain)
+    end
+end
+
+@testitem "Transport: local AMS router over a Unix domain socket" tags = [:integration] setup = [MockSetup] begin
+    using ADSClient: UnixSocketTransport, request, local_address, decode_read_state_response
+    MockServer = MockSetup.MockServer
+    UnixBridge = MockSetup.UnixBridge
+
+    server = MockServer.start(router = true)
+    bridge = UnixBridge.start(server)
+    try
+        t = UnixSocketTransport(bridge.path)
+        @test local_address(t) == AmsAddr(server.netid, 40000)
+        @test occursin("UnixSocketTransport($(bridge.path)", sprint(show, t))
+        # A note of the router about its state is skipped
+        MockServer.send_raw!(server, UInt8[0x01, 0x10, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00])
+        p = request(t, MockSetup.target(server), 4, UInt8[]; timeout = 1)
+        @test decode_read_state_response(p) == (0, ADSSTATE_RUN, 0)
+        # Concurrent requests
+        tasks = [Threads.@spawn request(t, MockSetup.target(server), 4, UInt8[]; timeout = 2) for _ in 1:200]
+        @test all(p -> decode_read_state_response(p) == (0, ADSSTATE_RUN, 0), fetch.(tasks))
+        close(t)
+        @test !isopen(t)
+        @test timedwait(() -> server.released_ports == [40000], 2.0) === :ok
+
+        @test_throws "differs from the NetId" UnixSocketTransport(bridge.path; local_netid = "1.2.3.4.1.1")
+
+        plc = ADSConnection(server.netid, server.port; socket = bridge.path, timeout = 2,
+                            reconnect_delay = 0.1)
+        try
+            @test state(plc).ads == ADSSTATE_RUN
+            # A response larger than one receive chunk (64 KiB)
+            MockServer.add_symbol!(server, "MAIN.big", "ARRAY [0..99999] OF BYTE", 100_000;
+                                   value = rand(UInt8, 100_000))
+            @test read(plc, "MAIN.big", Vector{UInt8}) == MockServer.get_value(server, "MAIN.big")
+            # The router ends the connection: the connection registers again
+            MockServer.disconnect_clients!(server)
+            @test timedwait(() -> try
+                state(plc).ads == ADSSTATE_RUN
+            catch
+                false
+            end, 5.0) === :ok
+            @test local_address(plc.transport).netid == server.netid
+        finally
+            close(plc)
+        end
+    finally
+        close(bridge)
+        close(server)
+    end
+
+    # Nothing listens on the path
+    err = try
+        UnixSocketTransport(tempname() * ".sock")
+        nothing
+    catch e
+        e
+    end
+    @test err isa ADSError
+
+    # A router that closes the connection instead of assigning a port
+    plain = MockServer.start()
+    bridge = UnixBridge.start(plain)
+    try
+        closed = try
+            UnixSocketTransport(bridge.path)
+            nothing
+        catch e
+            e
+        end
+        @test closed isa ADSError && closed.code == 0x748
+    finally
+        close(bridge)
+        close(plain)
+    end
+
+    @test_throws "exactly one of `host` and `socket`" ADSConnection(netid"1.2.3.4.1.1", 851)
+    @test_throws "exactly one of `host` and `socket`" ADSConnection(netid"1.2.3.4.1.1", 851;
+                                                                   host = "127.0.0.1", socket = "x")
+    @test_throws "`tcp_port` is not allowed with `socket`" ADSConnection(netid"1.2.3.4.1.1", 851;
+                                                                        socket = "x", tcp_port = 1)
+    @test_throws "`psk` is not allowed with `socket`" ADSConnection(netid"1.2.3.4.1.1", 851;
+                                                                   socket = "x", psk = MockSetup.TEST_PSK)
+end

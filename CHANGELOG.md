@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- connections to a TwinCAT runtime on the same computer: `ADSConnection(...; socket)` and
+  `UnixSocketTransport` connect to the local AMS router over its Unix domain socket, as the
+  TwinCAT user-mode runtime requires (on Windows
+  `C:\ProgramData\Beckhoff\TwinCAT\3.1\Ams\tcsyssrv.ams.sock`). The client registers an
+  AMS port at the router and releases it when it closes; over TCP the same registration is
+  available with `host = "127.0.0.1"` (`register_port` of `ADSConnection` and
+  `TCPTransport`).
+
 ## 0.1.0
 
 First release: a native Julia implementation of the ADS protocol for TwinCAT 3, without

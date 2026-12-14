@@ -158,6 +158,7 @@ parse_datatype_entry
 AbstractTransport
 TCPTransport
 TLSTransport
+UnixSocketTransport
 request
 local_address
 set_notification_sink!
