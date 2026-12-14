@@ -49,6 +49,8 @@ end
         h, w = b.listener
         close(w)
         ccall((:closesocket, WS2), stdcall, Cint, (UInt,), h)
+        # `rm` fails: libuv cannot `stat` a Unix domain socket file on Windows
+        Base.Filesystem.unlink(b.path)
     end
 else
     _listen(path) = Sockets.listen(path)
@@ -62,6 +64,7 @@ else
         end
     end
 
+    # Closing the `PipeServer` also removes the socket file
     _close_listener(b::Bridge) = close(b.listener)
 end
 
@@ -99,8 +102,6 @@ function Base.close(b::Bridge)
     _close_listener(b)
     foreach(close, @lock b.lock copy(b.conns))
     b.task === nothing || wait(b.task)
-    # `rm` fails: libuv cannot `stat` a Unix domain socket file on Windows
-    Base.Filesystem.unlink(b.path)
     return nothing
 end
 
