@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - connections to a TwinCAT runtime on the same computer: `ADSConnection(...; socket)` and
   `UnixSocketTransport` connect to the local AMS router over its Unix domain socket, as the

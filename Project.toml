@@ -1,6 +1,6 @@
 name = "ADSClient"
 uuid = "df003e1f-794c-4715-9f1e-ffcc625afe36"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Justin Ackers <dev@justinackers.de>"]
 
 [deps]
