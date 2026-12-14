@@ -8,8 +8,10 @@ runs wherever Julia runs.
 
 > **Status:** under development. Secure ADS with a pre-shared key, reading and writing by
 > symbol name (including structs, enums, aliases and time types), sum commands, the symbol
-> and data type tables, and notifications have been tested against TwinCAT 3.1.4026.
-> Everything else, including plain AMS/TCP, has only been tested against a mock server.
+> and data type tables, and notifications have been tested against TwinCAT 3.1.4026, and
+> so has connecting to the user-mode runtime on the same Windows computer over its Unix
+> domain socket. Everything else, including plain AMS/TCP, has only been tested against a
+> mock server.
 
 ADSClient.jl is not a product of Beckhoff Automation GmbH & Co. KG.
 "Beckhoff", "TwinCAT" and "ADS" are trademarks or product names of their respective owners.
@@ -106,6 +108,16 @@ plc = ADSConnection("5.12.82.20.1.1", 851; host = "192.168.0.10", psk)
 
 Everything else works as without TLS. Each connection needs a unique local AMS NetId;
 by default it gets a random one.
+
+## TwinCAT runtime on this computer
+
+The TwinCAT user-mode runtime accepts clients on its own computer only on the Unix domain
+socket of its AMS router; the target is the NetId of the local runtime:
+
+```julia
+plc = ADSConnection("10.1.2.3.1.1", 851;
+                    socket = raw"C:\ProgramData\Beckhoff\TwinCAT\3.1\Ams\tcsyssrv.ams.sock")
+```
 
 ## Open items
 

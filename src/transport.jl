@@ -1,6 +1,8 @@
 # Transport layer: abstract interface, the request/receive machinery shared by the
 # stream-based transports, and the AMS/TCP transport (`TCPTransport`). The Secure ADS
-# transport (`TLSTransport`, secureads.jl) uses the same machinery with a different framing.
+# transport (`TLSTransport`, secureads.jl) uses the same machinery with a different framing;
+# the transport to the local AMS router over its Unix domain socket (`UnixSocketTransport`,
+# unixsocket.jl) uses it with the AMS/TCP framing.
 #
 # Receiving (read header, check length, take exactly the announced length, match
 # response -> waiting request via the invoke id, never hand out invoke id 0, discard unknown
@@ -77,7 +79,7 @@ end
 mutable struct _ConnectCancel
     const lock::ReentrantLock
     canceled::Bool
-    sock::Union{Nothing,TCPSocket}
+    sock::Union{Nothing,IO}
 end
 
 _ConnectCancel() = _ConnectCancel(ReentrantLock(), false, nothing)
@@ -103,7 +105,7 @@ _canceled_error(where) = ADSError(_NOT_CONNECTED, _ctx(where, "connection attemp
 
 # Makes `sock` the socket that `_cancel!` closes. `false` (and `sock` untouched) if the
 # attempt has already been canceled.
-function _track!(c::Union{Nothing,_ConnectCancel}, sock::TCPSocket)
+function _track!(c::Union{Nothing,_ConnectCancel}, sock::IO)
     c === nothing && return true
     return lock(c.lock) do
         c.canceled && return false
@@ -125,10 +127,12 @@ end
 # Machinery shared by the stream transports
 # ---------------------------------------------------------------------------
 
-# A transport over one TCP socket that carries AMS packets. Subtypes have the fields
-# `sock`, `host`, `tcp_port`, `local_addr`, `max_frame_size`, `debug`, `lock`, `pending`,
-# `rxbuf`, `next_invoke`, `open`, `closereason`, `dropped`, `notification_sink` and
-# `reader` (see the field comments of `TCPTransport`) and implement
+# A transport over one stream socket that carries AMS packets. Subtypes have the fields
+# `sock`, `local_addr`, `max_frame_size`, `debug`, `lock`, `pending`, `rxbuf`,
+# `next_invoke`, `open`, `closereason`, `dropped`, `notification_sink` and `reader` (see
+# the field comments of `TCPTransport`) and implement
+# - `_peer(t)`: the peer as text for messages; by default `host:tcp_port` from the fields
+#   `host` and `tcp_port`;
 # - `_send_frame(t, frame)`: send a frame built by `encode_frame` (with AMS/TCP header);
 # - `_take_input!(t, bytes)`: append the bytes read from the socket to `t.rxbuf` as
 #   plaintext AMS stream data;
@@ -160,12 +164,20 @@ struct _Timeout end
 
 """
     TCPTransport(host, tcp_port = ADS_TCP_PORT; local_netid = nothing, local_port = rand(30000:32767),
-                 connect_timeout = 5, max_frame_size = MAX_FRAME_SIZE, debug = false)
+                 connect_timeout = 5, max_frame_size = MAX_FRAME_SIZE, debug = false,
+                 register_port = nothing)
 
 AMS/TCP connection to an ADS device (or its router) at `host:tcp_port`.
 
 - `local_netid = nothing`: own NetId derived from the local IPv4 address of the socket
   (`a.b.c.d.1.1`). It must match the route on the controller.
+- `register_port`: register an AMS port at the local AMS router (`true`), as an ADS client
+  on the computer of the router must; the router assigns the own address, which then
+  replaces `local_netid` and `local_port`, and closing releases the port. `nothing`
+  (default): register if `host` is a loopback address and `tcp_port == ADS_TCP_PORT`.
+  A router that does not accept local clients over TCP closes the connection, and the
+  constructor throws `ADSError(0x748)`. The TwinCAT user-mode runtime (3.1.4026) does so;
+  connect to it with [`UnixSocketTransport`](@ref).
 - `connect_timeout`: seconds (`Real`) or `Dates.FixedPeriod`; on expiry
   `ADSError(0x274C)`, on a refused connection `ADSError(0x274D)`.
 - `max_frame_size`: upper limit for the length of received packets.
@@ -187,6 +199,7 @@ mutable struct TCPTransport <: _StreamTransport
     const host::String
     const tcp_port::Int
     const local_addr::AmsAddr
+    const registered::Bool          # AMS port registered at the local AMS router
     const max_frame_size::Int
     const debug::Bool
     const lock::ReentrantLock       # protects all mutable fields below except `rxbuf`
@@ -207,6 +220,7 @@ function TCPTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = AD
                       connect_timeout::Union{Real,Dates.FixedPeriod} = 5,
                       max_frame_size::Integer = MAX_FRAME_SIZE,
                       debug::Bool = false,
+                      register_port::Union{Nothing,Bool} = nothing,
                       _cancel::Union{Nothing,_ConnectCancel} = nothing)
     0 < tcp_port <= 65535 || throw(ArgumentError("TCP port outside 1–65535: $tcp_port"))
     AMS_HEADER_SIZE <= max_frame_size <= MAX_FRAME_SIZE ||
@@ -215,19 +229,60 @@ function TCPTransport(host::Union{AbstractString,IPAddr}, tcp_port::Integer = AD
     ctimeout = _seconds(connect_timeout)
     hoststr = string(host)
     sock = _connect_with_timeout(host, Int(tcp_port), ctimeout, _cancel)
-    local netid::AmsNetId
+    local addr::AmsAddr
+    register = false
     try
         Sockets.nagle(sock, false)
-        netid = _local_netid(sock, local_netid)
+        register = something(register_port, _is_loopback(sock) && tcp_port == ADS_TCP_PORT)
+        addr = if register
+            _register_port(sock, local_netid, ctimeout, "connect $(hoststr):$(tcp_port)",
+                           _TCP_REGISTER_HINT)
+        else
+            AmsAddr(_local_netid(sock, local_netid), lport)
+        end
     catch
         close(sock)
         rethrow()
     end
-    t = TCPTransport(sock, hoststr, Int(tcp_port), AmsAddr(netid, lport), Int(max_frame_size),
+    t = TCPTransport(sock, hoststr, Int(tcp_port), addr, register, Int(max_frame_size),
                      debug, ReentrantLock(), Dict{UInt32,_Pending}(), UInt8[],
                      UInt32(0), true, "", 0, nothing, nothing)
     _start_reader!(t)
     return t
+end
+
+function _is_loopback(sock::TCPSocket)
+    ip, _ = getpeername(sock)
+    return ip isa IPv4 ? (ip.host >> 24) == 127 : ip == ip"::1"
+end
+
+const _TCP_REGISTER_HINT = "; a TwinCAT user-mode runtime accepts local clients only on its " *
+    "Unix domain socket (`ADSConnection(...; socket)`, `UnixSocketTransport`)"
+
+# Registers an AMS port at the local AMS router and returns the address it assigned. A given
+# `local_netid` must be the NetId of the router (a reconnect passes the one assigned before).
+# `hint` is appended to the error if the router closes the connection.
+function _register_port(sock::IO, local_netid, secs::Float64, where, hint::AbstractString = "")
+    write(sock, encode_port_connect(0))
+    task = Threads.@spawn read(sock, AMS_TCP_HEADER_SIZE + 8)
+    if timedwait(() -> istaskdone(task), secs; pollint = 0.005) !== :ok
+        close(sock)     # ends the read
+        throw(ADSError(_WSA_TIMEDOUT, _ctx(where, "the local AMS router assigned no AMS port within $(secs) s")))
+    end
+    bytes = try
+        fetch(task)
+    catch
+        UInt8[]
+    end
+    length(bytes) == AMS_TCP_HEADER_SIZE + 8 || throw(ADSError(_CONN_LOST, _ctx(where,
+        "the local AMS router closed the connection instead of assigning an AMS port" * hint)))
+    addr = decode_port_connect_response(bytes)
+    if local_netid !== nothing
+        given = local_netid isa AmsNetId ? local_netid : AmsNetId(local_netid)
+        given == addr.netid || throw(ArgumentError(
+            "local_netid $given differs from the NetId $(addr.netid) of the local AMS router"))
+    end
+    return addr
 end
 
 # Local NetId: given, or derived from the socket's local IPv4 address.
@@ -357,9 +412,10 @@ end
 # Removes request `id` from the waiting list; returns the entry or `nothing`.
 _take_pending!(t::_StreamTransport, id::UInt32) = @lock t.lock pop!(t.pending, id, nothing)
 
+_peer(t::_StreamTransport) = string(t.host, ':', t.tcp_port)
+
 _closed_error(t::_StreamTransport, context) =
-    ADSError(_CONN_LOST, _ctx(context, "connection to $(t.host):$(t.tcp_port) " *
-                                       "not open ($(t.closereason))"))
+    ADSError(_CONN_LOST, _ctx(context, "connection to $(_peer(t)) not open ($(t.closereason))"))
 
 function request(t::_StreamTransport, target::AmsAddr, cmd::Integer, payload::AbstractVector{UInt8};
                  timeout::Union{Real,Dates.FixedPeriod} = 5, context::AbstractString = "")
@@ -379,7 +435,7 @@ function request(t::_StreamTransport, target::AmsAddr, cmd::Integer, payload::Ab
         _take_pending!(t, id)
         rethrow()
     end
-    t.debug && @info "ADS send" host = t.host invokeid = id cmd = Int(cmd16) frame = _hexdump(frame)
+    t.debug && @info "ADS send" peer = _peer(t) invokeid = id cmd = Int(cmd16) frame = _hexdump(frame)
     sent = Threads.Atomic{Bool}(false)
     timer = Timer(secs) do _
         p = _take_pending!(t, id)
@@ -452,7 +508,8 @@ function _drain!(t::_StreamTransport)
         length(buf) >= n || break
         frame = buf[1:n]
         deleteat!(buf, 1:n)
-        t.debug && @info "ADS receive" host = t.host frame = _hexdump(frame)
+        t.debug && @info "ADS receive" peer = _peer(t) frame = _hexdump(frame)
+        skip == n && continue    # no AMS packet
         h, payload = decode_ams_packet(view(frame, skip+1:n))
         _dispatch!(t, h, payload)
     end
@@ -460,12 +517,18 @@ function _drain!(t::_StreamTransport)
     return nothing
 end
 
-# TCPTransport framing: every AMS packet is preceded by the 6-byte AMS/TCP header.
+# TCPTransport framing: every AMS packet is preceded by the 6-byte AMS/TCP header. A note of
+# the local AMS router about its state has no AMS packet; it is skipped as a whole.
 _send_frame(t::TCPTransport, frame::Vector{UInt8}) = write(t.sock, frame)
 _take_input!(t::TCPTransport, bytes::Vector{UInt8}) = append!(t.rxbuf, bytes)
-function _frame_extent(t::TCPTransport, buf::Vector{UInt8})
+_frame_extent(t::TCPTransport, buf::Vector{UInt8}) = _ams_tcp_extent(buf, t.registered, t.max_frame_size)
+function _ams_tcp_extent(buf::Vector{UInt8}, registered::Bool, max_frame_size::Int)
     length(buf) >= AMS_TCP_HEADER_SIZE || return nothing
-    len = decode_tcp_header(view(buf, 1:AMS_TCP_HEADER_SIZE); max_frame_size = t.max_frame_size)
+    if registered && UInt16(buf[1]) | UInt16(buf[2]) << 8 == AMS_TCP_ROUTER_NOTE
+        n = AMS_TCP_HEADER_SIZE + Int(ltoh(reinterpret(UInt32, buf[3:6])[1]))
+        return n, n
+    end
+    len = decode_tcp_header(view(buf, 1:AMS_TCP_HEADER_SIZE); max_frame_size)
     return AMS_TCP_HEADER_SIZE, AMS_TCP_HEADER_SIZE + Int(len)
 end
 _input_ended(::TCPTransport) = false
@@ -495,7 +558,7 @@ function _shutdown!(t::_StreamTransport, reason::AbstractString)
     end
     _release_wire!(t)
     for p in waiting
-        put!(p.ch, ADSError(_CONN_LOST, "connection to $(t.host):$(t.tcp_port) ended: $reason"))
+        put!(p.ch, ADSError(_CONN_LOST, "connection to $(_peer(t)) ended: $reason"))
     end
     return nothing
 end
@@ -507,6 +570,21 @@ Closes the connection. Idempotent and callable from any task/thread; requests st
 waiting end with `ADSError(0x748)`.
 """
 function Base.close(t::_StreamTransport)
+    _shutdown!(t, "transport closed")
+    return nothing
+end
+
+Base.close(t::TCPTransport) = _close_registered(t, t.registered)
+
+# Closes a transport with AMS/TCP framing; a registered AMS port is released first.
+function _close_registered(t::_StreamTransport, registered::Bool)
+    if registered && isopen(t)
+        try
+            write(t.sock, encode_port_close(t.local_addr.port))
+        catch e
+            e isa Base.IOError || rethrow()
+        end
+    end
     _shutdown!(t, "transport closed")
     return nothing
 end

@@ -57,7 +57,7 @@
         server.drop_responses = false
         @test state(plc).ads == ADSSTATE_RUN
         close(plc)
-        @test_throws UndefKeywordError ADSConnection(server.netid, server.port)
+        @test_throws "exactly one of `host` and `socket`" ADSConnection(server.netid, server.port)
     finally
         close(server)
     end

@@ -8,6 +8,7 @@ module ADSClient
 
 using Dates
 using Sockets
+import FileWatching
 using SHA: sha256
 using OpenSSL_jll: libssl, libcrypto
 
@@ -24,7 +25,7 @@ export subscribe, Subscription
 @static if VERSION >= v"1.11"
     eval(Meta.parse("public DeviceInfo, ProtocolError, check, error_name, error_description, " *
                     "error_code, istimeout, isnotfound, isdisconnected, filetime_to_datetime, " *
-                    "datetime_to_filetime, readwrite, timeout, timeout!, TCPTransport, " *
+                    "datetime_to_filetime, readwrite, timeout, timeout!, TCPTransport, UnixSocketTransport, " *
                     "AbstractTransport, request, local_address, set_notification_sink!, " *
                     "PLCPrimitive, PLCTimeType, PLCFixed, PLCType, PLCPrim, PLCString, PLCTime, " *
                     "PLCArray, PLCStruct, PLCBit, PLCRaw, plc_sizeof, decode, encode, juliatype, plctype, " *
@@ -44,6 +45,7 @@ include("codec.jl")
 include("symbolinfo.jl")
 include("datatypeinfo.jl")
 include("transport.jl")
+include("unixsocket.jl")
 include("openssl.jl")
 include("secureads.jl")
 include("connection.jl")

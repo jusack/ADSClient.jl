@@ -1,11 +1,11 @@
 # ADSConnection: connection to an ADS device (NetId + AMS port) over a transport.
 
 """
-    ADSConnection(netid, port = Ports.PLC_TC3; host, tcp_port, timeout = Second(5),
+    ADSConnection(netid, port = Ports.PLC_TC3; host, socket, tcp_port, timeout = Second(5),
                   string_encoding = :windows1252, local_netid = nothing,
                   local_port = rand(30000:32767), connect_timeout = Second(5), debug = false,
                   reconnect = true, reconnect_delay, reconnect_after_timeouts = 3,
-                  psk = nothing, tls_hostname = nothing)
+                  psk = nothing, tls_hostname = nothing, register_port = nothing)
     ADSConnection(transport::AbstractTransport, target::AmsAddr; timeout = Second(5),
                   string_encoding = :windows1252, transport_factory = nothing,
                   reconnect = transport_factory !== nothing, reconnect_delay = Second(1),
@@ -13,14 +13,26 @@
     ADSConnection(f, args...; kwargs...)
 
 Connection to the ADS device `netid` (`AmsNetId` or string) with AMS port `port`.
-`host` (required) is the target machine (name or IP), `tcp_port` its TCP port
+`host` is the target machine (name or IP), `tcp_port` its TCP port
 (default `ADS_TCP_PORT` = 48898, with `psk` `SECURE_ADS_TCP_PORT` = 8016).
 `timeout` applies to every request (seconds as `Real` or `Dates.FixedPeriod`), see
 [`timeout!`](@ref). `string_encoding` (`:windows1252` or `:utf8`) is the
 string encoding of STRING variables and symbol names; it must match the setting of the
-PLC. `local_netid`, `local_port`, `connect_timeout` and `debug` are passed to
-[`TCPTransport`](@ref). The first connection is established in the constructor; if that
-fails, the constructor throws (see [`isdisconnected`](@ref)).
+PLC. `local_netid`, `local_port`, `connect_timeout`, `debug` and `register_port` are passed to
+[`TCPTransport`](@ref); with `host = "127.0.0.1"` the connection registers an AMS port at the
+local AMS router, as clients on the computer of a TwinCAT runtime must. The first connection
+is established in the constructor; if that fails, the constructor throws (see
+[`isdisconnected`](@ref)).
+
+# TwinCAT runtime on this computer
+
+Instead of `host`, `socket` is the path of the Unix domain socket of the local AMS router;
+the connection then uses [`UnixSocketTransport`](@ref) (with `local_netid`,
+`connect_timeout` and `debug`), registers an AMS port and keeps the NetId of the router
+across reconnects. The TwinCAT user-mode runtime accepts local clients only this way; on
+Windows its socket is `C:\\ProgramData\\Beckhoff\\TwinCAT\\3.1\\Ams\\tcsyssrv.ams.sock`.
+`netid` is the NetId of the local runtime. `tcp_port`, `psk`, `tls_hostname` and
+`register_port` are not allowed with `socket`.
 
 # Secure ADS
 
@@ -192,7 +204,8 @@ function _check_after_timeouts(n)
 end
 
 function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Ports.PLC_TC3;
-                       host::Union{AbstractString,IPAddr},
+                       host::Union{Nothing,AbstractString,IPAddr} = nothing,
+                       socket::Union{Nothing,AbstractString} = nothing,
                        tcp_port::Union{Nothing,Integer} = nothing,
                        timeout::Union{Real,Dates.FixedPeriod} = Second(5),
                        string_encoding::Symbol = :windows1252,
@@ -204,10 +217,21 @@ function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Po
                        reconnect_delay::Union{Nothing,Real,Dates.FixedPeriod} = nothing,
                        reconnect_after_timeouts::Union{Nothing,Integer} = 3,
                        psk::Union{Nothing,PSK} = nothing,
-                       tls_hostname::Union{Nothing,AbstractString} = nothing)
+                       tls_hostname::Union{Nothing,AbstractString} = nothing,
+                       register_port::Union{Nothing,Bool} = nothing)
     target = AmsAddr(netid isa AmsNetId ? netid : AmsNetId(netid), port)
+    (host === nothing) == (socket === nothing) &&
+        throw(ArgumentError("pass exactly one of `host` and `socket`"))
+    if socket !== nothing
+        for (name, v) in ((:tcp_port, tcp_port), (:psk, psk), (:tls_hostname, tls_hostname),
+                          (:register_port, register_port))
+            v === nothing || throw(ArgumentError("`$name` is not allowed with `socket`"))
+        end
+    end
     psk === nothing && tls_hostname !== nothing &&
         throw(ArgumentError("tls_hostname requires `psk` (Secure ADS)"))
+    psk !== nothing && register_port === true &&
+        throw(ArgumentError("register_port is only for AMS/TCP without `psk`"))
     port_tcp = tcp_port !== nothing ? tcp_port : psk === nothing ? ADS_TCP_PORT : SECURE_ADS_TCP_PORT
     secs = _seconds(timeout)        # check before connecting
     _check_encoding(string_encoding)
@@ -219,9 +243,12 @@ function ADSConnection(netid::Union{AmsNetId,AbstractString}, port::Integer = Po
     # at a time.
     nid = Ref{Union{Nothing,AmsNetId,AbstractString}}(local_netid)
     factory = function (cancel)
-        t = if psk === nothing
+        t = if socket !== nothing
+            UnixSocketTransport(socket; local_netid = nid[], connect_timeout, debug,
+                                _cancel = cancel)
+        elseif psk === nothing
             TCPTransport(host, port_tcp; local_netid = nid[], local_port, connect_timeout,
-                         debug, _cancel = cancel)
+                         debug, register_port, _cancel = cancel)
         else
             TLSTransport(host, port_tcp; psk, local_netid = nid[], local_port, connect_timeout,
                          debug, tls_hostname, _cancel = cancel)

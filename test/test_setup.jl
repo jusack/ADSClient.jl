@@ -2,6 +2,7 @@
 
 @testmodule MockSetup begin
     include(joinpath(@__DIR__, "mockserver", "MockServer.jl"))
+    include(joinpath(@__DIR__, "mockserver", "UnixBridge.jl"))
 
     using Sockets
     using Dates

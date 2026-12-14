@@ -98,6 +98,10 @@ Secure ADS mode (`start(; psk)`), fields:
 - `tls_response`: `nothing` or raw bytes sent instead of the `TlsConnectInfo` response
   (the server closes the connection after sending them)
 - `tls_close_after_handshake::Bool`: close right after the TLS handshake
+
+Local AMS router mode (`start(; router = true)`): the server answers port registrations
+(`AMS_TCP_PORT_CONNECT`) with its own NetId and the next free port from 40000 on and records
+the assigned (`router_ports`) and released (`released_ports`) ports.
 - `tls_ciphers`: OpenSSL cipher list of the server
 
 Counters and capture: `request_count`, `accept_count`, `frames` (the last
@@ -158,6 +162,10 @@ mutable struct Server
     tls_requests::Vector{Vector{UInt8}}
     tls_identities::Vector{String}
     tls_failures::Vector{String}
+    # Local AMS router
+    router::Bool
+    router_ports::Vector{UInt16}
+    released_ports::Vector{UInt16}
 end
 
 "First assigned symbol handle (minus 1); `restart!` starts counting from here again."
@@ -175,7 +183,7 @@ packets without the AMS/TCP header.
 function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
                devicename::AbstractString = "MockPLC", version::VersionNumber = v"3.1.4024",
                memsize::Integer = 65536, tcp_port::Integer = 0,
-               psk::Union{Nothing,PSK} = nothing)
+               psk::Union{Nothing,PSK} = nothing, router::Bool = false)
     listener = listen(ip"127.0.0.1", tcp_port)
     _, lport = getsockname(listener)
     s = Server(netid, UInt16(port), String(devicename), version, listener, Int(lport),
@@ -187,7 +195,8 @@ function start(; netid::AmsNetId = netid"5.1.2.3.1.1", port::Integer = 851,
                nothing, nothing,
                psk, 0x00, TLSFLAG_RESPONSE | TLSFLAG_AMS_ALLOWED, nothing, false,
                ADSClient.SECURE_ADS_PSK_CIPHERS,
-               0, 0, Vector{UInt8}[], 100, Vector{UInt8}[], String[], String[])
+               0, 0, Vector{UInt8}[], 100, Vector{UInt8}[], String[], String[],
+               router, UInt16[], UInt16[])
     s.accept_task = Threads.@spawn _accept_loop(s, listener)
     return s
 end
@@ -492,17 +501,37 @@ _wire_write(c::_TLSConn, bytes::Vector{UInt8}) = _tls_send(c.session, c.sock, by
 _wire_frame(::_PlainConn, frame::Vector{UInt8}) = frame
 _wire_frame(::_TLSConn, frame::Vector{UInt8}) = frame[AMS_TCP_HEADER_SIZE+1:end]
 
-# Reads one request: (AMS/TCP header, AMS packet).
-function _read_request(c::_PlainConn)
-    hdr = Vector{UInt8}(undef, AMS_TCP_HEADER_SIZE)
-    read!(c.sock, hdr)
-    len = decode_tcp_header(hdr; max_frame_size = SERVER_MAX_FRAME)
-    body = Vector{UInt8}(undef, len)
-    read!(c.sock, body)
-    return hdr, body
+# Reads one request: (AMS/TCP header, AMS packet). In router mode, port registrations and
+# releases before it are answered or recorded.
+function _read_request(s::Server, c::_PlainConn)
+    while true
+        hdr = Vector{UInt8}(undef, AMS_TCP_HEADER_SIZE)
+        read!(c.sock, hdr)
+        cmd = UInt16(hdr[1]) | UInt16(hdr[2]) << 8
+        if s.router && cmd in (ADSClient.AMS_TCP_PORT_CONNECT, ADSClient.AMS_TCP_PORT_CLOSE)
+            data = read(c.sock, Int(ltoh(reinterpret(UInt32, hdr[3:6])[1])))
+            port = UInt16(data[1]) | UInt16(data[2]) << 8
+            if cmd == ADSClient.AMS_TCP_PORT_CONNECT
+                assigned = lock(s.lock) do
+                    p = port == 0 ? UInt16(40000 + length(s.router_ports)) : port
+                    push!(s.router_ports, p)
+                    p
+                end
+                write(c.sock, vcat(hdr[1:2], UInt8[8, 0, 0, 0], collect(s.netid.b),
+                                   UInt8[assigned & 0xff, assigned >> 8]))
+            else
+                @lock s.lock push!(s.released_ports, port)
+            end
+            continue
+        end
+        len = decode_tcp_header(hdr; max_frame_size = SERVER_MAX_FRAME)
+        body = Vector{UInt8}(undef, len)
+        read!(c.sock, body)
+        return hdr, body
+    end
 end
 
-function _read_request(c::_TLSConn)
+function _read_request(::Server, c::_TLSConn)
     _tls_read_exact!(c.plain, c.session, c.sock, AMS_HEADER_SIZE)
     n = decode_ams_length(view(c.plain, 1:AMS_HEADER_SIZE); max_frame_size = SERVER_MAX_FRAME)
     _tls_read_exact!(c.plain, c.session, c.sock, n)
@@ -620,7 +649,7 @@ function _client_loop(s::Server, sock::TCPSocket)
             end
         end
         while true
-            hdr, body = _read_request(conn)
+            hdr, body = _read_request(s, conn)
             h, payload = decode_ams_packet(body)
             delay, drop = lock(s.lock) do
                 s.request_count += 1
